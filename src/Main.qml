@@ -37,6 +37,7 @@ ApplicationWindow {
     }
 
     Shortcut { sequence: "?"; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "F5"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Escape"; enabled: help.opened; onActivated: help.close() }
     Shortcut { sequence: "Q"; onActivated: Qt.quit() }
     Shortcut { sequence: "Space"; enabled: !help.opened; onActivated: backend.togglePlay() }
@@ -49,7 +50,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Up"; enabled: !help.opened; onActivated: backend.stepPlaylist(-1) }
     Shortcut { sequence: "Ctrl+Down"; enabled: !help.opened; onActivated: backend.stepPlaylist(1) }
     Shortcut { sequence: "Return"; enabled: !help.opened; onActivated: backend.playSelected() }
-    Shortcut { sequence: "F5"; enabled: !help.opened; onActivated: backend.rescan() }
+    Shortcut { sequence: "Ctrl+R"; enabled: !help.opened; onActivated: backend.rescan() }
 
     Item {
         anchors.fill: parent
@@ -938,7 +939,7 @@ ApplicationWindow {
                     { keys: "Return", action: qsTr("Play selected folder") },
                     { keys: "L", action: qsTr("Toggle repeat for selected folder") },
                     { keys: "Ctrl+O", action: qsTr("Add folder") },
-                    { keys: "F5", action: qsTr("Rescan folders") },
+                    { keys: "Ctrl+R", action: qsTr("Rescan folders") },
                     { keys: "Q", action: qsTr("Quit") }
                 ]
                 delegate: RowLayout {

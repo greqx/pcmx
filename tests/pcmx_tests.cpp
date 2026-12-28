@@ -882,10 +882,14 @@ private slots:
         QVERIFY(player.loads.last().endsWith("/Singles/only.mp3"));
         QTRY_COMPARE(nowPlaying->property("text").toString(), QString("only"));
 
-        // Окно подсказок открывается на ?, закрывается на Escape.
+        // Окно подсказок открывается на ? и F5, закрывается на Escape.
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);
         QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_F5);
         QTRY_VERIFY(help->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
