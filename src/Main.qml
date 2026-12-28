@@ -348,51 +348,34 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: visible ? 104 : 0
 
-                        RowLayout {
+                        ColumnLayout {
                             anchors.fill: parent
                             anchors.leftMargin: 28
                             anchors.rightMargin: 24
-                            spacing: 16
+                            spacing: 5
 
-                            ColumnLayout {
+                            Text {
+                                objectName: "folderTitle"
                                 Layout.fillWidth: true
-                                spacing: 5
-
-                                Text {
-                                    objectName: "folderTitle"
-                                    Layout.fillWidth: true
-                                    text: win.hasSelection ? win.selectedInfo.name : ""
-                                    color: theme.foreground
-                                    font.pixelSize: 26
-                                    font.bold: true
-                                    elide: Text.ElideRight
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: win.hasSelection ? win.selectedInfo.path : ""
-                                    color: theme.colors.muted
-                                    font.pixelSize: 11
-                                    elide: Text.ElideMiddle
-                                }
-                                Text {
-                                    visible: win.hasSelection && !win.selectedInfo.scanning && !win.selectedInfo.missing
-                                    text: win.hasSelection ? qsTr("%Ln tracks", "", win.selectedInfo.count) : ""
-                                    color: theme.colors.muted
-                                    font.pixelSize: 11
-                                    font.letterSpacing: 0.5
-                                }
+                                text: win.hasSelection ? win.selectedInfo.name : ""
+                                color: theme.foreground
+                                font.pixelSize: 26
+                                font.bold: true
+                                elide: Text.ElideRight
                             }
-
-                            SquareButton {
-                                objectName: "playFolderButton"
-                                icon: "play"
-                                active: true
-                                buttonSize: 46
-                                iconSize: 18
-                                enabled: win.hasSelection && !win.selectedInfo.scanning && !win.selectedInfo.missing
-                                         && win.selectedInfo.count > 0
-                                tooltip: qsTr("Play this folder from the beginning")
-                                onClicked: backend.playSelected()
+                            Text {
+                                Layout.fillWidth: true
+                                text: win.hasSelection ? win.selectedInfo.path : ""
+                                color: theme.colors.muted
+                                font.pixelSize: 11
+                                elide: Text.ElideMiddle
+                            }
+                            Text {
+                                visible: win.hasSelection && !win.selectedInfo.scanning && !win.selectedInfo.missing
+                                text: win.hasSelection ? qsTr("%Ln tracks", "", win.selectedInfo.count) : ""
+                                color: theme.colors.muted
+                                font.pixelSize: 11
+                                font.letterSpacing: 0.5
                             }
                         }
                     }
@@ -754,47 +737,6 @@ ApplicationWindow {
                             anchors.margins: 16
                             spacing: 18
 
-                            Rectangle {
-                                Layout.preferredWidth: 52
-                                Layout.preferredHeight: 52
-                                color: "transparent"
-                                border.width: 1
-                                border.color: backend.hasTrack ? theme.accent : win.lineColor
-
-                                Icon {
-                                    anchors.centerIn: parent
-                                    name: backend.hasTrack ? (backend.playing ? "pause" : "play") : "music"
-                                    size: 20
-                                    color: backend.hasTrack ? theme.accent : theme.colors.muted
-                                }
-                            }
-
-                            ColumnLayout {
-                                Layout.preferredWidth: 188
-                                spacing: 4
-
-                                Text {
-                                    objectName: "nowPlayingTitle"
-                                    Layout.fillWidth: true
-                                    text: backend.hasTrack ? backend.currentTitle : qsTr("Nothing playing")
-                                    color: backend.hasTrack ? theme.foreground : theme.colors.muted
-                                    font.pixelSize: 13
-                                    font.bold: true
-                                    elide: Text.ElideRight
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: backend.hasTrack
-                                          ? (backend.currentArtist.length > 0
-                                             ? backend.currentArtist + " · " + backend.currentPlaylistName
-                                             : backend.currentPlaylistName)
-                                          : qsTr("Pick a folder to begin")
-                                    color: theme.colors.muted
-                                    font.pixelSize: 11
-                                    elide: Text.ElideRight
-                                }
-                            }
-
                             RowLayout {
                                 spacing: 4
 
@@ -823,6 +765,32 @@ ApplicationWindow {
                                     hoverColor: win.hoverFill
                                     tooltip: qsTr("Next track")
                                     onClicked: backend.next()
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.preferredWidth: 188
+                                spacing: 4
+
+                                Text {
+                                    objectName: "nowPlayingTitle"
+                                    Layout.fillWidth: true
+                                    text: backend.hasTrack ? backend.currentTitle : qsTr("Nothing playing")
+                                    color: backend.hasTrack ? theme.foreground : theme.colors.muted
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: backend.hasTrack
+                                          ? (backend.currentArtist.length > 0
+                                             ? backend.currentArtist + " · " + backend.currentPlaylistName
+                                             : backend.currentPlaylistName)
+                                          : qsTr("Pick a folder to begin")
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
                                 }
                             }
 
