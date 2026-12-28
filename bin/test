@@ -1,0 +1,9 @@
+#!/bin/bash
+# Copyright (c) 2026 Greg
+set -euo pipefail
+
+# Аргументы уходят в ctest, поэтому `bin/test -V` показывает каждую функцию
+# Qt-теста по мере выполнения.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+"$root/bin/build"
+QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"

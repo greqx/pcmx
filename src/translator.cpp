@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Greg
+#include "translator.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocale>
+#include <QRegularExpression>
+
+Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)
+    : QTranslator(parent), m_languageFile(languageFile), m_catalogDirectory(catalogDirectory) {
+    m_debounce.setSingleShot(true);
+    m_debounce.setInterval(80);
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
+    connect(&m_debounce, &QTimer::timeout, this, &Translator::reload);
+    reload();
+}
+
+QString Translator::language() const {
+    QReadLocker locker(&m_lock);
+    return m_language;
+}
+
+bool Translator::isEmpty() const {
+    QReadLocker locker(&m_lock);
+    return m_strings.isEmpty();
+}
+
+// Снимаем регистрацию до уничтожения каталога и блокировки: рабочий поток
+// ещё может переводить через QCoreApplication, пока приложение завершается;
+// переводчику, пережившему приложение (как в тесте), снимать регистрацию не с чего.
+Translator::~Translator() {
+    if (QCoreApplication::instance())
+        QCoreApplication::removeTranslator(this);
+}
+
+// Код языка из системной локали или из первой строки файла; всё остальное —
+// английский.
+QString Translator::readLanguage(const QString &path) {
+    if (path.isEmpty()) {
+        QString code = QLocale::system().name();
+        code.replace(QLatin1Char('_'), QLatin1Char('-'));
+        static const QRegularExpression valid("^[a-z]{2,3}(-[A-Za-z]{2})?$");
+        return valid.match(code).hasMatch() ? code : "en";
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return "en";
+    const QString code = QString::fromUtf8(file.readLine()).trimmed();
+    static const QRegularExpression valid("^[a-z]{2,3}(-[A-Za-z]{2})?$");
+    return valid.match(code).hasMatch() ? code : "en";
+}
+
+// Кардинальные категории множественного числа CLDR для целых чисел по
+// правилам распространённых языков.
+QString Translator::pluralCategory(const QString &language, long long count) {
+    const long long n = count < 0 ? -count : count, n10 = n % 10, n100 = n % 100;
+    const bool millions = n != 0 && n % 1000000 == 0;
+    const bool teens = n100 >= 12 && n100 <= 14;
+    const QString code = language;
+    auto in = [&](std::initializer_list<const char *> codes) {
+        for (const char *c : codes) if (code == QLatin1String(c)) return true;
+        return false;
+    };
+    if (in({"ja", "ko", "zh-CN", "zh-TW", "th", "vi", "id", "ms"})) return "other";
+    if (in({"hi", "bn", "fa", "si"})) return n <= 1 ? "one" : "other";
+    if (in({"fr", "pt-BR"})) return n <= 1 ? "one" : millions ? "many" : "other";
+    if (in({"ca", "es-MX", "it", "pt"})) return n == 1 ? "one" : millions ? "many" : "other";
+    if (code == "fil") return (n10 == 4 || n10 == 6 || n10 == 9) ? "other" : "one";
+    if (code == "is") return n10 == 1 && n100 != 11 ? "one" : "other";
+    if (in({"cs", "sk"})) return n == 1 ? "one" : n >= 2 && n <= 4 ? "few" : "other";
+    if (code == "pl") return n == 1 ? "one" : n10 >= 2 && n10 <= 4 && !teens ? "few" : "many";
+    if (in({"ru", "uk"})) return n10 == 1 && n100 != 11 ? "one" : n10 >= 2 && n10 <= 4 && !teens ? "few" : "many";
+    if (in({"hr", "sr"})) return n10 == 1 && n100 != 11 ? "one" : n10 >= 2 && n10 <= 4 && !teens ? "few" : "other";
+    if (code == "sl") return n100 == 1 ? "one" : n100 == 2 ? "two" : n100 >= 3 && n100 <= 4 ? "few" : "other";
+    if (code == "lt") return n100 >= 11 && n100 <= 19 ? "other" : n10 == 1 ? "one" : n10 >= 2 ? "few" : "other";
+    if (code == "lv") return n10 == 0 || (n100 >= 11 && n100 <= 19) ? "zero" : n10 == 1 ? "one" : "other";
+    if (code == "ro") return n == 1 ? "one" : n == 0 || (n100 >= 1 && n100 <= 19) ? "few" : "other";
+    if (code == "ar") {
+        if (n <= 2) return n == 0 ? "zero" : n == 1 ? "one" : "two";
+        return n100 >= 3 && n100 <= 10 ? "few" : n100 >= 11 ? "many" : "other";
+    }
+    if (code == "he") return n == 1 ? "one" : n == 2 ? "two" : "other";
+    if (code == "ga") return n == 1 ? "one" : n == 2 ? "two" : n >= 3 && n <= 6 ? "few" : n >= 7 && n <= 10 ? "many" : "other";
+    return n == 1 ? "one" : "other";
+}
+
+// Локаль Qt для кода языка: числа, даты и направление письма следуют за ним.
+QLocale Translator::formatLocale(const QString &language) {
+    return QLocale(language);
+}
+
+QString Translator::translate(const char *, const char *sourceText, const char *, int n) const {
+    // Пустая строка говорит Qt, что перевода нет, и показывается английский текст.
+    QReadLocker locker(&m_lock);
+    const Entry entry = m_strings.value(QString::fromUtf8(sourceText));
+    const QJsonValue &value = entry.value;
+    if (value.isString())
+        return value.toString();
+    if (value.isObject()) {
+        const QJsonObject forms = value.toObject();
+        const QString form = forms.value(n < 0 ? "other" : pluralCategory(entry.language, n)).toString();
+        return form.isEmpty() ? forms.value("other").toString() : form;
+    }
+    return {};
+}
+
+void Translator::reload() {
+    if (!m_languageFile.isEmpty()) {
+        const auto paths = m_watcher.files() + m_watcher.directories();
+        if (!paths.isEmpty())
+            m_watcher.removePaths(paths);
+
+        // Файл языка заменяют целиком, из-за чего он выпадает из наблюдения; при
+        // первом выборе файл создаётся, возможно, вместе с папкой. Следим за
+        // ближайшей существующей папкой и заново подписываемся каждый раз.
+        QString directory = QFileInfo(m_languageFile).absolutePath();
+        while (!QFileInfo::exists(directory) && directory != "/")
+            directory = QFileInfo(directory).absolutePath();
+        m_watcher.addPath(directory);
+        if (QFileInfo::exists(m_languageFile))
+            m_watcher.addPath(m_languageFile);
+    }
+
+    // Каталоги вкомпилированы, поэтому перезагружать нужно только при смене языка.
+    const QString language = readLanguage(m_languageFile);
+    if (language == this->language())
+        return;
+
+    // Сначала английский (в нём формы множественного числа для строк со
+    // счётчиком), затем базовый язык и поверх него региональный файл (pt, потом
+    // pt-BR), чтобы отсутствующая строка откатывалась к английскому шаг за шагом.
+    QHash<QString, Entry> strings;
+    QStringList codes{"en", language.section('-', 0, 0), language};
+    codes.removeDuplicates();
+    for (const auto &code : codes) {
+        QFile catalog(m_catalogDirectory + "/" + code + ".json");
+        if (!catalog.open(QIODevice::ReadOnly))
+            continue;
+        const QJsonObject object = QJsonDocument::fromJson(catalog.readAll()).object();
+        for (auto it = object.begin(); it != object.end(); ++it)
+            if ((it.value().isString() && !it.value().toString().isEmpty()) || it.value().isObject())
+                strings.insert(it.key(), {it.value(), code});
+    }
+
+    {
+        QWriteLocker locker(&m_lock);
+        m_language = language;
+        m_strings = strings;
+    }
+    // Даты, числа и собственные названия дней и месяцев Qt тоже следуют за
+    // языком, а языки с письмом справа налево зеркалят окно.
+    const QLocale locale = formatLocale(language);
+    QLocale::setDefault(locale);
+    QGuiApplication::setLayoutDirection(locale.textDirection());
+    emit changed();
+}

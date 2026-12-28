@@ -1,0 +1,966 @@
+// Copyright (c) 2026 Greg
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: win
+    width: 1080
+    height: 700
+    minimumWidth: 820
+    minimumHeight: 560
+    visible: true
+    title: "pcmx"
+    color: theme.background
+
+    readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property color lineColor: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.12)
+    readonly property color faintFill: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.05)
+    readonly property color accentFill: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.13)
+    readonly property color hoverFill: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+    readonly property var selectedInfo: backend.selectedPlaylist >= 0 && backend.selectedPlaylist < backend.playlists.length
+                                        ? backend.playlists[backend.selectedPlaylist] : null
+    readonly property bool hasSelection: selectedInfo !== null
+    readonly property bool isEmptyFolder: hasSelection && !selectedInfo.scanning && !selectedInfo.missing && selectedInfo.count === 0
+    readonly property bool showTracks: hasSelection && !selectedInfo.scanning && !selectedInfo.missing && backend.tracks.length > 0
+    readonly property real positionFraction: backend.duration > 0 ? backend.position / backend.duration : 0
+
+    function formatTime(seconds) {
+        if (!isFinite(seconds) || seconds < 0)
+            seconds = 0;
+        const total = Math.floor(seconds);
+        const hours = Math.floor(total / 3600);
+        const minutes = Math.floor((total % 3600) / 60);
+        const rest = total % 60;
+        const two = function(value) { return value < 10 ? "0" + value : String(value); };
+        return hours > 0 ? hours + ":" + two(minutes) + ":" + two(rest) : minutes + ":" + two(rest);
+    }
+
+    Shortcut { sequence: "?"; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "Escape"; enabled: help.opened; onActivated: help.close() }
+    Shortcut { sequence: "Q"; onActivated: Qt.quit() }
+    Shortcut { sequence: "Space"; enabled: !help.opened; onActivated: backend.togglePlay() }
+    Shortcut { sequence: "Ctrl+O"; enabled: !help.opened; onActivated: backend.chooseFolder() }
+    Shortcut { sequence: "L"; enabled: !help.opened; onActivated: if (backend.selectedPlaylist >= 0) backend.toggleRepeat(backend.selectedPlaylist) }
+    Shortcut { sequence: "Left"; enabled: !help.opened; onActivated: backend.seekRelative(-5) }
+    Shortcut { sequence: "Right"; enabled: !help.opened; onActivated: backend.seekRelative(5) }
+    Shortcut { sequence: "Up"; enabled: !help.opened; onActivated: backend.adjustVolume(5) }
+    Shortcut { sequence: "Down"; enabled: !help.opened; onActivated: backend.adjustVolume(-5) }
+    Shortcut { sequence: "Ctrl+Up"; enabled: !help.opened; onActivated: backend.stepPlaylist(-1) }
+    Shortcut { sequence: "Ctrl+Down"; enabled: !help.opened; onActivated: backend.stepPlaylist(1) }
+    Shortcut { sequence: "Return"; enabled: !help.opened; onActivated: backend.playSelected() }
+    Shortcut { sequence: "F5"; enabled: !help.opened; onActivated: backend.rescan() }
+
+    Item {
+        anchors.fill: parent
+        LayoutMirroring.enabled: win.rightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        RowLayout {
+            anchors.fill: parent
+            spacing: 0
+
+            // Боковая панель: добавить папку, плейлисты-папки, у каждой свой повтор.
+            Rectangle {
+                Layout.preferredWidth: 280
+                Layout.fillHeight: true
+                color: theme.colors.dark_background
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 0
+
+                    Rectangle {
+                        id: addFolderButton
+                        objectName: "addFolderButton"
+                        Layout.fillWidth: true
+                        Layout.topMargin: 14
+                        Layout.leftMargin: 14
+                        Layout.rightMargin: 14
+                        Layout.preferredHeight: 38
+                        color: addFolderMouse.containsMouse ? theme.accent : "transparent"
+                        border.width: 1
+                        border.color: theme.accent
+
+                        RowLayout {
+                            anchors.centerIn: parent
+                            spacing: 8
+                            Icon {
+                                name: "plus"
+                                size: 14
+                                color: addFolderMouse.containsMouse ? theme.accentForeground : theme.accent
+                            }
+                            Text {
+                                text: qsTr("Add folder")
+                                color: addFolderMouse.containsMouse ? theme.accentForeground : theme.accent
+                                font.pixelSize: 12
+                                font.bold: true
+                                font.letterSpacing: 0.5
+                            }
+                        }
+
+                        MouseArea {
+                            id: addFolderMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: backend.chooseFolder()
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 22
+                        Layout.bottomMargin: 8
+                        Layout.leftMargin: 18
+                        Layout.rightMargin: 16
+                        spacing: 8
+
+                        Text {
+                            text: qsTr("PLAYLISTS")
+                            color: theme.colors.muted
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 1.5
+                        }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            text: backend.playlists.length > 0 ? String(backend.playlists.length) : ""
+                            color: theme.colors.muted
+                            font.pixelSize: 10
+                        }
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+
+                        ListView {
+                            id: playlistList
+                            objectName: "playlistList"
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            clip: true
+                            spacing: 2
+                            model: backend.playlists
+                            currentIndex: backend.selectedPlaylist
+                            boundsBehavior: Flickable.StopAtBounds
+
+                            delegate: Rectangle {
+                                id: playlistRow
+                                required property int index
+                                required property var modelData
+
+                                width: ListView.view.width
+                                height: 62
+                                color: index === backend.selectedPlaylist ? theme.colors.selection
+                                     : playlistHover.hovered ? theme.colors.lighter_background
+                                     : "transparent"
+
+                                HoverHandler { id: playlistHover }
+
+                                Rectangle {
+                                    visible: playlistRow.modelData.playing
+                                    anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 3
+                                    height: 24
+                                    color: theme.accent
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: backend.selectPlaylist(playlistRow.index)
+                                    onDoubleClicked: backend.playPlaylist(playlistRow.index)
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 13
+                                    anchors.rightMargin: 2
+                                    spacing: 2
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 3
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: playlistRow.modelData.name
+                                            color: theme.foreground
+                                            font.pixelSize: 13
+                                            font.bold: playlistRow.index === backend.selectedPlaylist
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: playlistRow.modelData.scanning ? qsTr("Scanning…")
+                                                : playlistRow.modelData.missing ? qsTr("Folder not found")
+                                                : qsTr("%Ln tracks", "", playlistRow.modelData.count)
+                                            color: playlistRow.modelData.missing && !playlistRow.modelData.scanning
+                                                   ? theme.colors.red : theme.colors.muted
+                                            font.pixelSize: 11
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    SquareButton {
+                                        objectName: "repeatButton" + playlistRow.index
+                                        icon: "repeat"
+                                        buttonSize: 30
+                                        iconSize: 14
+                                        iconColor: theme.colors.muted
+                                        hoverColor: win.hoverFill
+                                        toggled: playlistRow.modelData.repeat
+                                        tooltip: playlistRow.modelData.repeat ? qsTr("Stop repeating this folder")
+                                                                              : qsTr("Repeat this folder")
+                                        onClicked: backend.toggleRepeat(playlistRow.index)
+                                    }
+                                    SquareButton {
+                                        icon: "close"
+                                        buttonSize: 30
+                                        iconSize: 12
+                                        iconColor: theme.colors.muted
+                                        hoverColor: win.hoverFill
+                                        tooltip: qsTr("Remove from library (files stay on disk)")
+                                        onClicked: backend.removePlaylist(playlistRow.index)
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: backend.playlists.length === 0
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.top: parent.top
+                            anchors.topMargin: 14
+                            width: Math.min(parent.width - 36, 230)
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            text: qsTr("Folders you add become playlists here.")
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            lineHeight: 1.3
+                        }
+                    }
+
+                    Rectangle {
+                        objectName: "shortcutsButton"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 38
+                        color: shortcutsMouse.containsMouse ? win.hoverFill : "transparent"
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 18
+                            anchors.rightMargin: 16
+                            spacing: 8
+
+                            Text {
+                                text: "?"
+                                color: theme.accent
+                                font.pixelSize: 11
+                                font.bold: true
+                            }
+                            Text {
+                                text: qsTr("Shortcuts")
+                                color: theme.colors.muted
+                                font.pixelSize: 11
+                            }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                text: "F5"
+                                color: theme.colors.muted
+                                font.pixelSize: 10
+                            }
+                        }
+
+                        MouseArea {
+                            id: shortcutsMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: help.open()
+                        }
+                    }
+                }
+            }
+
+            // Основная область: уведомление, выбранная папка, треки, транспорт.
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: theme.background
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 0
+
+                    Rectangle {
+                        visible: backend.notice.length > 0
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: visible ? 38 : 0
+                        color: Qt.rgba(theme.colors.red.r, theme.colors.red.g, theme.colors.red.b, 0.16)
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 24
+                            anchors.rightMargin: 8
+                            spacing: 10
+
+                            Rectangle {
+                                Layout.preferredWidth: 6
+                                Layout.preferredHeight: 6
+                                color: theme.colors.red
+                            }
+                            Text {
+                                objectName: "noticeText"
+                                Layout.fillWidth: true
+                                text: backend.notice
+                                color: theme.foreground
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                            SquareButton {
+                                icon: "close"
+                                buttonSize: 28
+                                iconSize: 12
+                                iconColor: theme.foreground
+                                hoverColor: win.hoverFill
+                                tooltip: qsTr("Dismiss message")
+                                onClicked: backend.dismissNotice()
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 1
+                            color: Qt.rgba(theme.colors.red.r, theme.colors.red.g, theme.colors.red.b, 0.5)
+                        }
+                    }
+
+                    Item {
+                        visible: win.hasSelection
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: visible ? 104 : 0
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 28
+                            anchors.rightMargin: 24
+                            spacing: 16
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 5
+
+                                Text {
+                                    objectName: "folderTitle"
+                                    Layout.fillWidth: true
+                                    text: win.hasSelection ? win.selectedInfo.name : ""
+                                    color: theme.foreground
+                                    font.pixelSize: 26
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: win.hasSelection ? win.selectedInfo.path : ""
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    elide: Text.ElideMiddle
+                                }
+                                Text {
+                                    visible: win.hasSelection && !win.selectedInfo.scanning && !win.selectedInfo.missing
+                                    text: win.hasSelection ? qsTr("%Ln tracks", "", win.selectedInfo.count) : ""
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    font.letterSpacing: 0.5
+                                }
+                            }
+
+                            SquareButton {
+                                objectName: "playFolderButton"
+                                icon: "play"
+                                active: true
+                                buttonSize: 46
+                                iconSize: 18
+                                enabled: win.hasSelection && !win.selectedInfo.scanning && !win.selectedInfo.missing
+                                         && win.selectedInfo.count > 0
+                                tooltip: qsTr("Play this folder from the beginning")
+                                onClicked: backend.playSelected()
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: win.hasSelection
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: visible ? 1 : 0
+                        color: win.lineColor
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+
+                        // Папок пока нет.
+                        ColumnLayout {
+                            visible: backend.playlists.length === 0
+                            anchors.centerIn: parent
+                            width: Math.min(parent.width - 64, 380)
+                            spacing: 0
+
+                            Rectangle {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.preferredWidth: 88
+                                Layout.preferredHeight: 88
+                                color: "transparent"
+                                border.width: 1
+                                border.color: win.lineColor
+
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "folderPlus"
+                                    size: 42
+                                    color: theme.accent
+                                }
+                            }
+                            Item { Layout.preferredHeight: 24 }
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: qsTr("Your music, folder by folder")
+                                color: theme.foreground
+                                font.pixelSize: 22
+                                font.bold: true
+                                wrapMode: Text.WordWrap
+                            }
+                            Item { Layout.preferredHeight: 10 }
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Add a folder and it becomes a playlist. Turn on repeat for it alone, and it never pulls in another folder.")
+                                color: theme.colors.muted
+                                font.pixelSize: 13
+                                lineHeight: 1.35
+                            }
+                            Item { Layout.preferredHeight: 24 }
+                            Rectangle {
+                                objectName: "emptyAddButton"
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.preferredWidth: 176
+                                Layout.preferredHeight: 42
+                                color: emptyAddMouse.containsMouse ? Qt.lighter(theme.accent, 1.12) : theme.accent
+
+                                RowLayout {
+                                    anchors.centerIn: parent
+                                    spacing: 8
+                                    Icon {
+                                        name: "plus"
+                                        size: 14
+                                        color: theme.accentForeground
+                                    }
+                                    Text {
+                                        text: qsTr("Add folder")
+                                        color: theme.accentForeground
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                        font.letterSpacing: 0.5
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: emptyAddMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.chooseFolder()
+                                }
+                            }
+                        }
+
+                        // Папка сканируется в фоне.
+                        ColumnLayout {
+                            visible: win.hasSelection && win.selectedInfo.scanning
+                            anchors.centerIn: parent
+                            spacing: 14
+
+                            Row {
+                                Layout.alignment: Qt.AlignHCenter
+                                spacing: 5
+                                Rectangle { width: 8; height: 8; color: theme.accent }
+                                Rectangle { width: 8; height: 8; color: theme.colors.muted; opacity: 0.65 }
+                                Rectangle { width: 8; height: 8; color: theme.colors.muted; opacity: 0.3 }
+                            }
+                            Text {
+                                text: qsTr("Scanning folder…")
+                                color: theme.colors.muted
+                                font.pixelSize: 13
+                            }
+                        }
+
+                        // Папка исчезла или её нельзя прочитать.
+                        ColumnLayout {
+                            visible: win.hasSelection && !win.selectedInfo.scanning && win.selectedInfo.missing
+                            anchors.centerIn: parent
+                            width: Math.min(parent.width - 64, 420)
+                            spacing: 0
+
+                            Icon {
+                                Layout.alignment: Qt.AlignHCenter
+                                name: "folder"
+                                size: 38
+                                color: theme.colors.muted
+                            }
+                            Item { Layout.preferredHeight: 16 }
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: qsTr("Folder not found")
+                                color: theme.foreground
+                                font.pixelSize: 18
+                                font.bold: true
+                            }
+                            Item { Layout.preferredHeight: 8 }
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: win.hasSelection ? win.selectedInfo.path : ""
+                                color: theme.colors.muted
+                                font.pixelSize: 12
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            Item { Layout.preferredHeight: 20 }
+                            RowLayout {
+                                Layout.alignment: Qt.AlignHCenter
+                                spacing: 10
+                                Rectangle {
+                                    Layout.preferredWidth: 112
+                                    Layout.preferredHeight: 36
+                                    color: retryMissingMouse.containsMouse ? theme.accent : "transparent"
+                                    border.width: 1
+                                    border.color: theme.accent
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: qsTr("Rescan")
+                                        color: retryMissingMouse.containsMouse ? theme.accentForeground : theme.accent
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                    }
+                                    MouseArea {
+                                        id: retryMissingMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.rescan()
+                                    }
+                                }
+                                Rectangle {
+                                    Layout.preferredWidth: 196
+                                    Layout.preferredHeight: 36
+                                    color: removeMissingMouse.containsMouse ? win.hoverFill : "transparent"
+                                    border.width: 1
+                                    border.color: win.lineColor
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: qsTr("Remove from library")
+                                        color: theme.foreground
+                                        font.pixelSize: 12
+                                    }
+                                    MouseArea {
+                                        id: removeMissingMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.removePlaylist(backend.selectedPlaylist)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Папка есть, но поддерживаемой музыки в ней нет.
+                        ColumnLayout {
+                            visible: win.isEmptyFolder
+                            anchors.centerIn: parent
+                            width: Math.min(parent.width - 64, 380)
+                            spacing: 0
+
+                            Icon {
+                                Layout.alignment: Qt.AlignHCenter
+                                name: "music"
+                                size: 38
+                                color: theme.colors.muted
+                            }
+                            Item { Layout.preferredHeight: 16 }
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: qsTr("No music in this folder")
+                                color: theme.foreground
+                                font.pixelSize: 18
+                                font.bold: true
+                            }
+                            Item { Layout.preferredHeight: 8 }
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Files are looked for in subfolders too: MP3, FLAC, OGG, Opus, M4A, AAC, WAV.")
+                                color: theme.colors.muted
+                                font.pixelSize: 12
+                                lineHeight: 1.3
+                            }
+                        }
+
+                        // Треки выбранной папки.
+                        ListView {
+                            id: trackList
+                            objectName: "trackList"
+                            visible: win.showTracks
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            clip: true
+                            spacing: 0
+                            model: backend.tracks
+                            boundsBehavior: Flickable.StopAtBounds
+
+                            delegate: Rectangle {
+                                id: trackRow
+                                required property int index
+                                required property var modelData
+
+                                readonly property bool active: backend.hasTrack
+                                                                  && backend.playbackPlaylist === backend.selectedPlaylist
+                                                                  && trackRow.index === backend.currentTrack
+
+                                width: ListView.view.width
+                                height: 56
+                                color: active ? win.accentFill : trackHover.hovered ? win.faintFill : "transparent"
+
+                                HoverHandler { id: trackHover }
+
+                                Rectangle {
+                                    visible: trackRow.active
+                                    anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 3
+                                    height: 28
+                                    color: theme.accent
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: backend.playTrack(trackRow.index)
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 14
+                                    anchors.rightMargin: 16
+                                    spacing: 14
+
+                                    Item {
+                                        Layout.preferredWidth: 28
+                                        Layout.preferredHeight: 28
+
+                                        Text {
+                                            visible: !trackRow.active
+                                            anchors.centerIn: parent
+                                            text: String(trackRow.index + 1).padStart(2, "0")
+                                            color: theme.colors.muted
+                                            font.pixelSize: 11
+                                        }
+
+                                        Row {
+                                            visible: trackRow.active
+                                            anchors.centerIn: parent
+                                            spacing: 3
+                                            Rectangle {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: 3
+                                                height: !backend.playing ? 8 : 14
+                                                color: theme.accent
+                                            }
+                                            Rectangle {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: 3
+                                                height: 8
+                                                color: theme.accent
+                                            }
+                                            Rectangle {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: 3
+                                                height: !backend.playing ? 8 : 11
+                                                color: theme.accent
+                                            }
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 3
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: trackRow.modelData.title
+                                            color: trackRow.active ? theme.accent : theme.foreground
+                                            font.pixelSize: 13
+                                            font.bold: trackRow.active
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            visible: trackRow.modelData.artist.length > 0
+                                            Layout.fillWidth: true
+                                            text: trackRow.modelData.artist
+                                            color: theme.colors.muted
+                                            font.pixelSize: 11
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    Text {
+                                        text: win.formatTime(trackRow.modelData.duration)
+                                        color: theme.colors.muted
+                                        font.pixelSize: 11
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Панель транспорта.
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 96
+                        color: theme.colors.dark_background
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            height: 1
+                            color: win.lineColor
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 16
+                            spacing: 18
+
+                            Rectangle {
+                                Layout.preferredWidth: 52
+                                Layout.preferredHeight: 52
+                                color: "transparent"
+                                border.width: 1
+                                border.color: backend.hasTrack ? theme.accent : win.lineColor
+
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: backend.hasTrack ? (backend.playing ? "pause" : "play") : "music"
+                                    size: 20
+                                    color: backend.hasTrack ? theme.accent : theme.colors.muted
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.preferredWidth: 188
+                                spacing: 4
+
+                                Text {
+                                    objectName: "nowPlayingTitle"
+                                    Layout.fillWidth: true
+                                    text: backend.hasTrack ? backend.currentTitle : qsTr("Nothing playing")
+                                    color: backend.hasTrack ? theme.foreground : theme.colors.muted
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: backend.hasTrack
+                                          ? (backend.currentArtist.length > 0
+                                             ? backend.currentArtist + " · " + backend.currentPlaylistName
+                                             : backend.currentPlaylistName)
+                                          : qsTr("Pick a folder to begin")
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            RowLayout {
+                                spacing: 4
+
+                                SquareButton {
+                                    objectName: "previousButton"
+                                    icon: "previous"
+                                    enabled: backend.hasTrack
+                                    hoverColor: win.hoverFill
+                                    tooltip: qsTr("Previous track")
+                                    onClicked: backend.previous()
+                                }
+                                SquareButton {
+                                    objectName: "playButton"
+                                    icon: backend.playing ? "pause" : "play"
+                                    active: true
+                                    buttonSize: 44
+                                    iconSize: 18
+                                    enabled: backend.canPlay
+                                    tooltip: backend.playing ? qsTr("Pause") : qsTr("Play")
+                                    onClicked: backend.togglePlay()
+                                }
+                                SquareButton {
+                                    objectName: "nextButton"
+                                    icon: "next"
+                                    enabled: backend.hasTrack
+                                    hoverColor: win.hoverFill
+                                    tooltip: qsTr("Next track")
+                                    onClicked: backend.next()
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                SeekBar {
+                                    objectName: "positionBar"
+                                    Layout.fillWidth: true
+                                    value: win.positionFraction
+                                    barEnabled: backend.hasTrack && backend.duration > 0
+                                                && (backend.playing || backend.paused)
+                                    onMoved: function(fraction) {
+                                        backend.seek(fraction * backend.duration);
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text {
+                                        objectName: "positionText"
+                                        text: win.formatTime(backend.position)
+                                        color: theme.colors.muted
+                                        font.pixelSize: 11
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    Text {
+                                        text: win.formatTime(backend.duration)
+                                        color: theme.colors.muted
+                                        font.pixelSize: 11
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                spacing: 8
+
+                                Icon {
+                                    name: "volume"
+                                    size: 16
+                                    color: theme.colors.muted
+                                }
+                                SeekBar {
+                                    objectName: "volumeBar"
+                                    Layout.preferredWidth: 84
+                                    value: backend.volume / 100
+                                    onMoved: function(fraction) {
+                                        backend.setVolume(Math.round(fraction * 100));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: help
+        objectName: "help"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        padding: 26
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle {
+            color: theme.background
+            border.width: 1
+            border.color: theme.colors.selection
+        }
+
+        ColumnLayout {
+            spacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 16
+
+                Text {
+                    text: qsTr("Keyboard shortcuts")
+                    color: theme.foreground
+                    font.pixelSize: 15
+                    font.bold: true
+                }
+                Item { Layout.fillWidth: true }
+                SquareButton {
+                    icon: "close"
+                    buttonSize: 28
+                    iconSize: 12
+                    iconColor: theme.colors.muted
+                    hoverColor: win.hoverFill
+                    tooltip: qsTr("Close")
+                    onClicked: help.close()
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: win.lineColor
+            }
+
+            Repeater {
+                model: [
+                    { keys: "Space", action: qsTr("Play or pause") },
+                    { keys: "← / →", action: qsTr("Seek 5 seconds") },
+                    { keys: "↑ / ↓", action: qsTr("Volume up or down") },
+                    { keys: "Ctrl+↑ / Ctrl+↓", action: qsTr("Previous or next folder") },
+                    { keys: "Return", action: qsTr("Play selected folder") },
+                    { keys: "L", action: qsTr("Toggle repeat for selected folder") },
+                    { keys: "Ctrl+O", action: qsTr("Add folder") },
+                    { keys: "F5", action: qsTr("Rescan folders") },
+                    { keys: "Q", action: qsTr("Quit") }
+                ]
+                delegate: RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 22
+
+                    Text {
+                        Layout.preferredWidth: 112
+                        text: modelData.keys
+                        color: theme.accent
+                        font.pixelSize: 12
+                        font.bold: true
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: modelData.action
+                        color: theme.foreground
+                        font.pixelSize: 12
+                    }
+                }
+            }
+        }
+    }
+}

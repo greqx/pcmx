@@ -1,0 +1,46 @@
+# Copyright (c) 2026 Greg
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    # Проект собирается против Qt из Arch, поэтому CI проверяет его там.
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install git for the checkout
+        run: pacman -Syu --noconfirm --needed git
+
+      - uses: actions/checkout@v4
+
+      - name: Install the build dependencies
+        run: pacman -S --noconfirm --needed base-devel cmake dbus pkgconf qt6-base qt6-declarative qt6-svg mpv taglib ffmpeg
+
+      - name: Set up a user and a locale like a desktop's
+        # Root может читать любой файл, поэтому тестам о нечитаемых файлах нужен
+        # обычный пользователь, со второй группой для тестов, меняющих группу
+        # файла; и контейнер не генерирует локаль.
+        run: |
+          useradd -m tester
+          groupadd other
+          usermod -aG other tester
+          chown -R tester .
+          sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
+          locale-gen
+
+      - name: Build
+        run: su tester -c bin/build
+
+      - name: Test
+        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test'

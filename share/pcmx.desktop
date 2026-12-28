@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Greg
+[Desktop Entry]
+Type=Application
+Name=pcmx
+Comment=Minimal folder playlists with repeat
+Comment[ru]=Минималистичный плеер с папками-плейлистами
+Exec=pcmx
+Icon=pcmx
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;player;mp3;playlist;folder;
+StartupWMClass=pcmx
