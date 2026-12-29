@@ -533,6 +533,14 @@ private slots:
         QCOMPARE(translator.translate("Main", "%n files", nullptr, 21), QString("%n files"));
     }
 
+    void discordPauseLabelIsLocalized() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("language"), "ru\n"));
+        Translator translator(dir.filePath("language"));
+        QCOMPARE(translator.language(), QString("ru"));
+        QCOMPARE(translator.translate("DiscordRpc", "Paused"), QString("На паузе"));
+    }
+
     void englishCatalogListsEveryString() {
         const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
         QStringList problems;
@@ -1023,19 +1031,27 @@ private slots:
         const qint64 seekStart = activity.value(QStringLiteral("timestamps")).toObject().value(QStringLiteral("start")).toInteger();
         QVERIFY(qAbs((seekStart - start) + 30000) < 5000);
 
-        // Пауза и остановка снимают активность, продолжение возвращает её.
+        // Пауза оставляет карточку с локализованной пометкой и без бегущего времени.
         frames.clear();
         backend.pause();
         QTRY_VERIFY_WITH_TIMEOUT(collect() > 0, 3000);
         args = discordRequest(frames.takeFirst()).value(QStringLiteral("args")).toObject();
-        QVERIFY(args.value(QStringLiteral("activity")).isNull());
+        activity = args.value(QStringLiteral("activity")).toObject();
+        QCOMPARE(activity.value(QStringLiteral("details")).toString(), QStringLiteral("one"));
+        QCOMPARE(activity.value(QStringLiteral("state")).toString(), QStringLiteral("Album · Paused"));
+        QVERIFY(!activity.contains(QStringLiteral("timestamps")));
 
+        // Продолжение возвращает обычную карточку с таймкодами.
         frames.clear();
         backend.play();
         QTRY_VERIFY_WITH_TIMEOUT(collect() > 0, 3000);
         args = discordRequest(frames.takeFirst()).value(QStringLiteral("args")).toObject();
-        QCOMPARE(args.value(QStringLiteral("activity")).toObject().value(QStringLiteral("details")).toString(),
-                 QStringLiteral("one"));
+        activity = args.value(QStringLiteral("activity")).toObject();
+        QCOMPARE(activity.value(QStringLiteral("details")).toString(), QStringLiteral("one"));
+        QCOMPARE(activity.value(QStringLiteral("state")).toString(), QStringLiteral("Album"));
+        QVERIFY(activity.contains(QStringLiteral("timestamps")));
+
+        // Остановка по-прежнему убирает карточку.
 
         frames.clear();
         backend.stop();

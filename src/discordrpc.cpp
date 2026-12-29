@@ -309,7 +309,7 @@ void DiscordRpc::flushPending() {
 
     const QJsonValue activity = m_pendingActivity;
     if (activity.isNull()) {
-        // Снятие активности важнее лимита: пауза и остановка не должны
+        // Снятие активности важнее лимита: остановка и выключение не должны
         // оставлять в Discord устаревший трек.
         m_pending = false;
         sendSetActivity(QJsonValue(QJsonValue::Null));
@@ -332,7 +332,11 @@ void DiscordRpc::flushPending() {
 }
 
 QJsonValue DiscordRpc::currentActivity() const {
-    if (!m_enabled || !m_backend || !m_backend->hasTrack() || !m_backend->playing())
+    if (!m_enabled || !m_backend || !m_backend->hasTrack())
+        return QJsonValue(QJsonValue::Null);
+    const bool playing = m_backend->playing();
+    const bool paused = m_backend->paused();
+    if (!playing && !paused)
         return QJsonValue(QJsonValue::Null);
 
     QString title = m_backend->currentTitle().trimmed();
@@ -345,6 +349,12 @@ QJsonValue DiscordRpc::currentActivity() const {
     QString state = m_backend->currentArtist().trimmed();
     if (state.isEmpty())
         state = m_backend->currentPlaylistName().trimmed();
+    // На паузе карточка остаётся, но вместо бегущего времени показывает
+    // локализованную пометку.
+    if (paused) {
+        const QString pausedLabel = tr("Paused");
+        state = state.isEmpty() ? pausedLabel : state + QStringLiteral(" · ") + pausedLabel;
+    }
 
     QJsonObject activity;
     // 2 — «слушает»: Discord показывает «Слушает pcmx» вместо «Играет в».
@@ -353,13 +363,15 @@ QJsonValue DiscordRpc::currentActivity() const {
     if (!state.isEmpty())
         activity.insert(QStringLiteral("state"), clipped(state));
 
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const qint64 start = now - qRound64(qMax(0.0, m_backend->position()) * 1000.0);
-    QJsonObject timestamps;
-    timestamps.insert(QStringLiteral("start"), start);
-    if (m_backend->duration() > 0)
-        timestamps.insert(QStringLiteral("end"), start + qRound64(m_backend->duration() * 1000.0));
-    activity.insert(QStringLiteral("timestamps"), timestamps);
+    if (playing) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const qint64 start = now - qRound64(qMax(0.0, m_backend->position()) * 1000.0);
+        QJsonObject timestamps;
+        timestamps.insert(QStringLiteral("start"), start);
+        if (m_backend->duration() > 0)
+            timestamps.insert(QStringLiteral("end"), start + qRound64(m_backend->duration() * 1000.0));
+        activity.insert(QStringLiteral("timestamps"), timestamps);
+    }
     return activity;
 }
 
