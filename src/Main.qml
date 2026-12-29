@@ -349,10 +349,13 @@ ApplicationWindow {
                         Layout.preferredHeight: visible ? 104 : 0
 
                         ColumnLayout {
-                            anchors.fill: parent
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
                             anchors.leftMargin: 28
                             anchors.rightMargin: 24
-                            spacing: 5
+                            anchors.bottomMargin: 10
+                            spacing: 2
 
                             Text {
                                 objectName: "folderTitle"
