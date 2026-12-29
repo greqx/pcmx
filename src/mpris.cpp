@@ -143,6 +143,7 @@ MprisService::MprisService(Backend *backend, QWindow *window, const QDBusConnect
 
     connect(m_backend, &Backend::playbackChanged, this, &MprisService::publishChanges);
     connect(m_backend, &Backend::playlistsChanged, this, &MprisService::publishChanges);
+    connect(m_backend, &Backend::tracksChanged, this, &MprisService::publishChanges);
     connect(m_backend, &Backend::selectionChanged, this, &MprisService::publishChanges);
     connect(m_backend, &Backend::durationChanged, this, &MprisService::publishChanges);
     connect(m_backend, &Backend::volumeChanged, this, &MprisService::publishChanges);
@@ -166,6 +167,8 @@ QString MprisService::playbackStatus() const {
 }
 
 QString MprisService::loopStatus() const {
+    if (m_backend->playbackTrackRepeat())
+        return QStringLiteral("Track");
     return m_backend->playbackRepeat() ? QStringLiteral("Playlist") : QStringLiteral("None");
 }
 
@@ -232,12 +235,19 @@ bool MprisService::canSeek() const {
 }
 
 void MprisService::setLoopStatus(const QString &status) {
-    if (status == QLatin1String("None"))
+    if (status == QLatin1String("None")) {
         m_backend->setPlaybackRepeat(false);
-    else if (status == QLatin1String("Playlist"))
+        m_backend->setPlaybackTrackRepeat(false);
+    } else if (status == QLatin1String("Playlist")) {
         m_backend->setPlaybackRepeat(true);
-    // Повтор одного трека в pcmx не предусмотрен; оставляем фактическое
-    // состояние, а не делаем вид, что режим включился.
+        m_backend->setPlaybackTrackRepeat(false);
+    } else if (status == QLatin1String("Track")) {
+        // Сначала включаем трек, чтобы внешний клиент увидел один переход
+        // LoopStatus, а уже потом снимаем повтор папки.
+        m_backend->setPlaybackTrackRepeat(true);
+        if (m_backend->playbackTrackRepeat())
+            m_backend->setPlaybackRepeat(false);
+    }
 }
 
 void MprisService::setVolume(double value) {

@@ -621,12 +621,23 @@ ApplicationWindow {
                             boundsBehavior: Flickable.StopAtBounds
 
                             readonly property int rowHeight: 56
+                            readonly property int rowRightMargin: 16
+                            readonly property int rowSpacing: 14
+                            readonly property int dragSize: 14
+                            readonly property int repeatSize: 28
+                            readonly property real repeatLeft: width - rowRightMargin - dragSize
+                                                                 - rowSpacing - repeatSize
+                            readonly property real repeatRight: repeatLeft + repeatSize
                             property int hoverIndex: -1
+                            property int hoverRepeatIndex: -1
                             property int dragIndex: -1
                             property int dropIndex: -1
                             property real dragViewportY: 0
                             property bool dragMoved: false
                             readonly property bool dragging: dragIndex >= 0
+                            readonly property bool hoverRepeatOn: hoverRepeatIndex >= 0
+                                                                  && hoverRepeatIndex < backend.tracks.length
+                                                                  && backend.tracks[hoverRepeatIndex].repeat
                             readonly property real dropLineY: dropIndex < dragIndex
                                 ? dropIndex * rowHeight
                                 : (dropIndex + 1) * rowHeight
@@ -637,6 +648,9 @@ ApplicationWindow {
                                 const y = contentY + Math.max(0, Math.min(height - 1, viewportY));
                                 return Math.max(0, Math.min(count - 1, Math.floor(y / rowHeight)));
                             }
+                            function isRepeatColumn(viewportX) {
+                                return viewportX >= repeatLeft && viewportX <= repeatRight;
+                            }
                             function cancelDrag() {
                                 dragIndex = -1;
                                 dropIndex = -1;
@@ -644,7 +658,23 @@ ApplicationWindow {
                             onVisibleChanged: {
                                 if (!visible) {
                                     hoverIndex = -1;
+                                    hoverRepeatIndex = -1;
+                                    repeatTipDelay.stop();
+                                    repeatTip.close();
                                     cancelDrag();
+                                }
+                            }
+                            onHoverRepeatIndexChanged: {
+                                repeatTipDelay.stop();
+                                repeatTip.close();
+                                if (hoverRepeatIndex >= 0 && !dragging && visible)
+                                    repeatTipDelay.restart();
+                            }
+                            onDraggingChanged: {
+                                if (dragging) {
+                                    hoverRepeatIndex = -1;
+                                    repeatTipDelay.stop();
+                                    repeatTip.close();
                                 }
                             }
 
@@ -658,6 +688,8 @@ ApplicationWindow {
                                                                   && trackRow.index === backend.currentTrack
                                 readonly property bool hovered: win.showTracks && !trackList.dragging
                                                                 && trackRow.index === trackList.hoverIndex
+                                readonly property bool repeatHovered: win.showTracks && !trackList.dragging
+                                                                      && trackRow.index === trackList.hoverRepeatIndex
 
                                 width: ListView.view.width
                                 height: trackList.rowHeight
@@ -676,8 +708,8 @@ ApplicationWindow {
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.leftMargin: 14
-                                    anchors.rightMargin: 16
-                                    spacing: 14
+                                    anchors.rightMargin: trackList.rowRightMargin
+                                    spacing: trackList.rowSpacing
 
                                     Item {
                                         Layout.preferredWidth: 28
@@ -744,13 +776,68 @@ ApplicationWindow {
                                         font.pixelSize: 11
                                     }
 
+                                    Rectangle {
+                                        id: repeatControl
+                                        objectName: "trackRepeat" + trackRow.index
+                                        readonly property bool repeating: trackRow.modelData.repeat
+                                        Layout.preferredWidth: trackList.repeatSize
+                                        Layout.preferredHeight: trackList.repeatSize
+                                        color: trackRow.repeatHovered ? win.hoverFill : "transparent"
+                                        border.width: repeating ? 1 : 0
+                                        border.color: theme.accent
+
+                                        Icon {
+                                            anchors.centerIn: parent
+                                            name: "repeat"
+                                            size: 14
+                                            color: repeatControl.repeating ? theme.accent : theme.colors.muted
+                                            opacity: repeatControl.repeating || trackRow.hovered ? 1 : 0.6
+                                        }
+                                    }
+
                                     Icon {
                                         name: "drag"
-                                        size: 14
+                                        size: trackList.dragSize
                                         color: theme.colors.muted
                                         opacity: 0.6
                                     }
                                 }
+                            }
+                        }
+
+                        Timer {
+                            id: repeatTipDelay
+                            interval: 600
+                            onTriggered: {
+                                if (trackList.hoverRepeatIndex >= 0 && !trackList.dragging && trackList.visible)
+                                    repeatTip.open();
+                            }
+                        }
+
+                        Popup {
+                            id: repeatTip
+                            objectName: "trackRepeatTip"
+                            padding: 8
+                            focus: false
+                            modal: false
+                            dim: false
+                            closePolicy: Popup.NoAutoClose
+                            x: Math.round(Math.max(trackList.x + 8,
+                                Math.min(trackList.x + trackList.width - width - 8,
+                                         trackList.x + trackList.repeatLeft + trackList.repeatSize / 2 - width / 2)))
+                            y: Math.round(Math.max(trackList.y + 6,
+                                Math.min(trackList.y + trackList.height - height - 6,
+                                         trackList.y + trackList.hoverRepeatIndex * trackList.rowHeight
+                                         - trackList.contentY + trackList.rowHeight / 2
+                                         + trackList.repeatSize / 2 + 6)))
+                            background: Rectangle {
+                                color: theme.foreground
+                            }
+                            contentItem: Text {
+                                text: trackList.hoverRepeatOn ? qsTr("Stop repeating this track")
+                                                              : qsTr("Repeat this track")
+                                color: theme.background
+                                font.pixelSize: 11
                             }
                         }
 
@@ -802,23 +889,29 @@ ApplicationWindow {
                             z: 4
                             property real pressY: 0
                             property int pressRow: -1
+                            property bool pressRepeat: false
 
                             cursorShape: trackList.dragging ? Qt.ClosedHandCursor
+                                       : trackList.hoverRepeatIndex >= 0 ? Qt.PointingHandCursor
                                        : trackList.hoverIndex >= 0 ? Qt.OpenHandCursor
                                        : Qt.ArrowCursor
 
                             onPressed: function(mouse) {
                                 pressY = mouse.y;
                                 pressRow = trackList.rowAt(mouse.y);
+                                pressRepeat = pressRow >= 0 && trackList.isRepeatColumn(mouse.x);
                                 trackList.dragMoved = false;
                             }
                             onPositionChanged: function(mouse) {
                                 if (!pressed) {
-                                    trackList.hoverIndex = trackList.rowAt(mouse.y);
+                                    const row = trackList.rowAt(mouse.y);
+                                    trackList.hoverIndex = row;
+                                    trackList.hoverRepeatIndex = row >= 0 && trackList.isRepeatColumn(mouse.x)
+                                                                  ? row : -1;
                                     return;
                                 }
                                 if (trackList.dragIndex < 0) {
-                                    if (Math.abs(mouse.y - pressY) < 6 || pressRow < 0)
+                                    if (pressRepeat || Math.abs(mouse.y - pressY) < 6 || pressRow < 0)
                                         return;
                                     trackList.dragMoved = true;
                                     trackList.dragIndex = pressRow;
@@ -838,20 +931,27 @@ ApplicationWindow {
                                     trackList.cancelDrag();
                                     if (to !== from && to >= 0 && to < trackList.count)
                                         backend.moveTrack(from, to);
+                                } else if (!trackList.dragMoved && pressRepeat && pressRow >= 0
+                                           && trackList.isRepeatColumn(mouse.x)) {
+                                    backend.toggleTrackRepeat(pressRow);
                                 } else if (!trackList.dragMoved && pressRow >= 0
                                            && mouse.x >= 0 && mouse.x < width
                                            && mouse.y >= 0 && mouse.y < height) {
                                     backend.playTrack(pressRow);
                                 }
                                 pressRow = -1;
+                                pressRepeat = false;
                             }
                             onCanceled: {
                                 trackList.cancelDrag();
                                 pressRow = -1;
+                                pressRepeat = false;
                             }
                             onExited: {
-                                if (!pressed)
+                                if (!pressed) {
                                     trackList.hoverIndex = -1;
+                                    trackList.hoverRepeatIndex = -1;
+                                }
                             }
                             onWheel: function(wheel) {
                                 const maxY = Math.max(0, trackList.contentHeight - trackList.height);

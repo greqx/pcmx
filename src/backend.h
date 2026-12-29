@@ -61,6 +61,7 @@ public:
     QString currentTrackPath() const;
     QString currentPlaylistName() const;
     bool playbackRepeat() const;
+    bool playbackTrackRepeat() const;
     bool discordEnabled() const { return m_discordEnabled; }
 
     Q_INVOKABLE void chooseFolder();
@@ -71,12 +72,14 @@ public:
     Q_INVOKABLE void playSelected();
     Q_INVOKABLE void playTrack(int index);
     Q_INVOKABLE void moveTrack(int from, int to);
+    Q_INVOKABLE void toggleTrackRepeat(int index);
     Q_INVOKABLE void togglePlay();
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void setPlaybackRepeat(bool enabled);
     Q_INVOKABLE void toggleRepeat(int index);
+    void setPlaybackTrackRepeat(bool enabled);
     Q_INVOKABLE void setDiscordEnabled(bool enabled);
     Q_INVOKABLE void toggleDiscord();
     Q_INVOKABLE void removePlaylist(int index);
@@ -118,6 +121,8 @@ private:
         // Пользовательский порядок путей; пустой означает естественную
         // сортировку сканера.
         QStringList order;
+        // Пути треков, которые играют по кругу сами по себе.
+        QStringList repeatTracks;
         bool repeat = false;
         bool missing = false;
         bool scanning = false;
@@ -137,6 +142,7 @@ private:
     int indexOfId(const QString &id) const;
     Playlist *playlistById(const QString &id);
     const Playlist *playlistById(const QString &id) const;
+    bool isTrackRepeating(const Playlist &playlist, int trackIndex) const;
     void rebuildPlaylists();
     void rebuildTracks();
     void updateCanPlay();

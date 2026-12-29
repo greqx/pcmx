@@ -130,6 +130,13 @@ bool Backend::playbackRepeat() const {
     return index >= 0 && index < m_playlists.size() && m_playlists.at(index).repeat;
 }
 
+bool Backend::playbackTrackRepeat() const {
+    if (!hasTrack())
+        return false;
+    const Playlist *playlist = playlistById(m_playbackId);
+    return playlist && isTrackRepeating(*playlist, m_currentTrack);
+}
+
 int Backend::indexOfId(const QString &id) const {
     if (id.isEmpty())
         return -1;
@@ -147,6 +154,11 @@ Backend::Playlist *Backend::playlistById(const QString &id) {
 const Backend::Playlist *Backend::playlistById(const QString &id) const {
     const int index = indexOfId(id);
     return index >= 0 ? &m_playlists.at(index) : nullptr;
+}
+
+bool Backend::isTrackRepeating(const Playlist &playlist, int trackIndex) const {
+    return trackIndex >= 0 && trackIndex < playlist.tracks.size()
+           && playlist.repeatTracks.contains(playlist.tracks.at(trackIndex).path);
 }
 
 bool Backend::isMusicFile(const QString &path) {
@@ -181,6 +193,7 @@ void Backend::rebuildTracks() {
         item.insert(QStringLiteral("artist"), track.artist);
         item.insert(QStringLiteral("path"), track.path);
         item.insert(QStringLiteral("duration"), track.durationMs / 1000.0);
+        item.insert(QStringLiteral("repeat"), playlist.repeatTracks.contains(track.path));
         m_tracksView.append(item);
     }
 }
@@ -321,6 +334,16 @@ void Backend::applyScan(const ScanResult &result) {
         playlist.order.clear();
         for (const Track &track : playlist.tracks)
             playlist.order.append(track.path);
+    }
+    if (!result.missing) {
+        QSet<QString> available;
+        for (const Track &track : playlist.tracks)
+            available.insert(track.path);
+        QStringList repeatTracks;
+        for (const QString &path : playlist.repeatTracks)
+            if (available.contains(path) && !repeatTracks.contains(path))
+                repeatTracks.append(path);
+        playlist.repeatTracks = repeatTracks;
     }
     playlist.missing = result.missing;
     playlist.scanning = false;
@@ -500,6 +523,10 @@ void Backend::handleFinished() {
         stopPlayback(true);
         return;
     }
+    if (isTrackRepeating(*playlist, m_currentTrack)) {
+        startTrack(m_playbackId, m_currentTrack);
+        return;
+    }
     const int nextIndex = m_currentTrack + 1;
     if (nextIndex < playlist->tracks.size()) {
         startTrack(m_playbackId, nextIndex);
@@ -677,6 +704,40 @@ void Backend::toggleRepeat(int index) {
     saveState();
 }
 
+void Backend::toggleTrackRepeat(int index) {
+    if (m_selected < 0 || m_selected >= m_playlists.size())
+        return;
+    Playlist &playlist = m_playlists[m_selected];
+    if (index < 0 || index >= playlist.tracks.size())
+        return;
+    const QString path = playlist.tracks.at(index).path;
+    if (playlist.repeatTracks.contains(path))
+        playlist.repeatTracks.removeAll(path);
+    else
+        playlist.repeatTracks.append(path);
+    rebuildTracks();
+    emit tracksChanged();
+    saveState();
+}
+
+void Backend::setPlaybackTrackRepeat(bool enabled) {
+    if (!hasTrack())
+        return;
+    Playlist *playlist = playlistById(m_playbackId);
+    if (!playlist || m_currentTrack < 0 || m_currentTrack >= playlist->tracks.size())
+        return;
+    const QString path = playlist->tracks.at(m_currentTrack).path;
+    if (playlist->repeatTracks.contains(path) == enabled)
+        return;
+    if (enabled)
+        playlist->repeatTracks.append(path);
+    else
+        playlist->repeatTracks.removeAll(path);
+    rebuildTracks();
+    emit tracksChanged();
+    saveState();
+}
+
 void Backend::setDiscordEnabled(bool enabled) {
     if (m_discordEnabled == enabled)
         return;
@@ -844,6 +905,13 @@ void Backend::loadState() {
             if (!trackPath.isEmpty() && QDir::isAbsolutePath(trackPath))
                 playlist.order.append(trackPath);
         }
+        const QJsonArray repeatTracks = object.value(QStringLiteral("repeatTracks")).toArray();
+        for (const QJsonValue &entry : repeatTracks) {
+            const QString trackPath = QDir::cleanPath(entry.toString());
+            if (!trackPath.isEmpty() && QDir::isAbsolutePath(trackPath)
+                && !playlist.repeatTracks.contains(trackPath))
+                playlist.repeatTracks.append(trackPath);
+        }
         m_playlists.append(playlist);
     }
     if (!m_playlists.isEmpty()) {
@@ -868,6 +936,12 @@ void Backend::saveState() {
             for (const QString &trackPath : playlist.order)
                 order.append(trackPath);
             object.insert(QStringLiteral("order"), order);
+        }
+        if (!playlist.repeatTracks.isEmpty()) {
+            QJsonArray repeatTracks;
+            for (const QString &trackPath : playlist.repeatTracks)
+                repeatTracks.append(trackPath);
+            object.insert(QStringLiteral("repeatTracks"), repeatTracks);
         }
         playlists.append(object);
     }

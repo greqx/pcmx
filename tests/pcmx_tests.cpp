@@ -770,6 +770,81 @@ private slots:
         QCOMPARE(player.loads.size(), 6);
     }
 
+    void trackRepeatLoopsOnlyMarkedTrackAndPersists() {
+        QTemporaryDir state, music;
+        QDir root(music.path());
+        const Library album = makeLibrary(root, "Album", {"1.mp3", "2.mp3", "3.mp3"});
+        const QString statePath = state.path() + "/state.json";
+
+        {
+            FakeAudioPlayer player;
+            Backend backend(&player, nullptr, false, statePath);
+            backend.addFolder(QUrl::fromLocalFile(album.path));
+            backend.toggleTrackRepeat(0);
+            backend.toggleTrackRepeat(2);
+            backend.toggleTrackRepeat(-1);
+            backend.toggleTrackRepeat(99);
+            QVERIFY(!backend.playlists().first().toMap().value("repeat").toBool());
+            QVERIFY(backend.tracks().at(0).toMap().value("repeat").toBool());
+            QVERIFY(!backend.tracks().at(1).toMap().value("repeat").toBool());
+            QVERIFY(backend.tracks().at(2).toMap().value("repeat").toBool());
+
+            // Пересканирование убирает исчезнувший отмеченный файл, новый не
+            // получает повтор автоматически.
+            QVERIFY(QFile::remove(album.path + "/3.mp3"));
+            QVERIFY(touch(album.path + "/4.mp3"));
+            backend.rescan();
+            QCOMPARE(backend.tracks().size(), 3);
+            QVERIFY(backend.tracks().at(0).toMap().value("repeat").toBool());
+            QVERIFY(!backend.tracks().at(1).toMap().value("repeat").toBool());
+            QVERIFY(!backend.tracks().at(2).toMap().value("repeat").toBool());
+        }
+
+        FakeAudioPlayer player;
+        Backend backend(&player, nullptr, false, statePath);
+        QVERIFY(backend.tracks().at(0).toMap().value("repeat").toBool());
+        QVERIFY(!backend.tracks().at(1).toMap().value("repeat").toBool());
+        QVERIFY(!backend.tracks().at(2).toMap().value("repeat").toBool());
+
+        backend.playPlaylist(0);
+        QCOMPARE(backend.currentTitle(), QString("1"));
+        QVERIFY(backend.playbackTrackRepeat());
+        player.becomeLoaded();
+        player.finish();
+        QCOMPARE(backend.currentTrack(), 0);
+        QCOMPARE(backend.currentTitle(), QString("1"));
+        QCOMPARE(player.loads.size(), 2);
+        QVERIFY(player.loads.last().endsWith("/Album/1.mp3"));
+        QVERIFY(backend.playing());
+
+        // Ручной переход уводит с повторяемого трека; повтор папки не мешает
+        // приоритету повтора конкретного трека.
+        backend.next();
+        QCOMPARE(backend.currentTrack(), 1);
+        QVERIFY(!backend.playbackTrackRepeat());
+        backend.toggleRepeat(0);
+        backend.toggleTrackRepeat(1);
+        QVERIFY(backend.playbackTrackRepeat());
+        QVERIFY(backend.playbackRepeat());
+        player.becomeLoaded();
+        player.finish();
+        QCOMPARE(backend.currentTrack(), 1);
+        QCOMPARE(backend.currentTitle(), QString("2"));
+        QVERIFY(player.loads.last().endsWith("/Album/2.mp3"));
+
+        // Без повтора трека работает повтор папки.
+        backend.toggleTrackRepeat(1);
+        QVERIFY(!backend.playbackTrackRepeat());
+        player.becomeLoaded();
+        player.finish();
+        QCOMPARE(backend.currentTrack(), 2);
+        QCOMPARE(backend.currentTitle(), QString("4"));
+        player.becomeLoaded();
+        player.finish();
+        QCOMPARE(backend.currentTrack(), 0);
+        QCOMPARE(backend.currentTitle(), QString("1"));
+    }
+
     void transportPauseSeekPreviousNext() {
         QTemporaryDir state, music;
         QDir root(music.path());
@@ -944,22 +1019,35 @@ private slots:
         QCOMPARE(volumeUpdate.value("Volume").toDouble(), 0.34);
         QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Volume")).toDouble(), 0.34);
 
-        // Повтор папки — это Playlist. Повтор одного трека pcmx не поддерживает,
-        // поэтому значение Track не меняет состояние и не вводит виджет в заблуждение.
+        // MPRIS управляет и повтором папки, и повтором текущего трека.
         watcher.changed.clear();
         QVERIFY(setMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus"), QStringLiteral("Playlist")));
         QVERIFY(backend.playbackRepeat());
+        QVERIFY(!backend.playbackTrackRepeat());
         QTRY_COMPARE(watcher.changed.size(), 1);
         const QVariantMap loopUpdate = watcher.changed.takeFirst();
         QCOMPARE(loopUpdate.keys(), QStringList({"LoopStatus"}));
         QCOMPARE(loopUpdate.value("LoopStatus").toString(), QString("Playlist"));
         QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus")).toString(), QString("Playlist"));
+
+        watcher.changed.clear();
         QVERIFY(setMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus"), QStringLiteral("Track")));
-        QTest::qWait(30);
-        QVERIFY(watcher.changed.isEmpty());
-        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus")).toString(), QString("Playlist"));
+        QVERIFY(backend.playbackTrackRepeat());
+        QVERIFY(!backend.playbackRepeat());
+        QTRY_COMPARE(watcher.changed.size(), 1);
+        QCOMPARE(watcher.changed.takeFirst().value("LoopStatus").toString(), QString("Track"));
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus")).toString(), QString("Track"));
+
+        watcher.changed.clear();
+        QVERIFY(setMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus"), QStringLiteral("Playlist")));
+        QVERIFY(!backend.playbackTrackRepeat());
+        QTRY_COMPARE(watcher.changed.size(), 1);
+        QCOMPARE(watcher.changed.takeFirst().value("LoopStatus").toString(), QString("Playlist"));
+
+        watcher.changed.clear();
         QVERIFY(setMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus"), QStringLiteral("None")));
         QVERIFY(!backend.playbackRepeat());
+        QVERIFY(!backend.playbackTrackRepeat());
         QTRY_COMPARE(watcher.changed.size(), 1);
         QCOMPARE(watcher.changed.takeFirst().value("LoopStatus").toString(), QString("None"));
 
@@ -1417,6 +1505,24 @@ private slots:
         auto *repeatButtonAfter = item(window->contentItem(), "repeatButton0");
         QVERIFY(repeatButtonAfter);
         QTRY_VERIFY(repeatButtonAfter->property("toggled").toBool());
+
+        // Кнопка повтора у строки включает повтор только этого трека и не
+        // запускает его вместо обычного клика по строке.
+        auto *trackRepeat = item(window->contentItem(), "trackRepeat0");
+        QVERIFY(trackRepeat);
+        const int loadsBeforeTrackRepeat = player.loads.size();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          trackRepeat->mapToScene(QPointF(trackRepeat->width() / 2,
+                                                         trackRepeat->height() / 2)).toPoint(), 10);
+        QTRY_VERIFY(backend.tracks().at(0).toMap().value("repeat").toBool());
+        QCOMPARE(player.loads.size(), loadsBeforeTrackRepeat);
+        auto *trackRepeatAfter = item(window->contentItem(), "trackRepeat0");
+        QVERIFY(trackRepeatAfter);
+        QTRY_VERIFY(trackRepeatAfter->property("repeating").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          trackRepeatAfter->mapToScene(QPointF(trackRepeatAfter->width() / 2,
+                                                              trackRepeatAfter->height() / 2)).toPoint(), 10);
+        QTRY_VERIFY(!backend.tracks().at(0).toMap().value("repeat").toBool());
 
         // D включает и выключает Discord Rich Presence с сообщением в окне.
         QVERIFY(!backend.discordEnabled());
