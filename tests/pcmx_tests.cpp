@@ -24,10 +24,12 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <QtTest>
 
 #include "audioplayer.h"
 #include "backend.h"
+#include "discordrpc.h"
 #include "filepicker.h"
 #include "mpris.h"
 #include "mpvplayer.h"
@@ -345,6 +347,37 @@ bool callMprisPlayer(const QDBusConnection &bus, const QString &method, const QL
 bool callMprisRoot(const QDBusConnection &bus, const QString &method) {
     const QDBusMessage call = QDBusMessage::createMethodCall(kMprisName, kMprisPath, kMprisRoot, method);
     return callAndWait(bus, call).type() == QDBusMessage::ReplyMessage;
+}
+
+struct DiscordFrame {
+    quint32 opcode = 0;
+    QByteArray payload;
+};
+
+QByteArray discordFrame(quint32 opcode, const QByteArray &payload) {
+    QByteArray frame(8, Qt::Uninitialized);
+    qToLittleEndian<quint32>(opcode, frame.data());
+    qToLittleEndian<quint32>(static_cast<quint32>(payload.size()), frame.data() + 4);
+    frame.append(payload);
+    return frame;
+}
+
+QList<DiscordFrame> readDiscordFrames(QLocalSocket *socket, QByteArray *buffer) {
+    buffer->append(socket->readAll());
+    QList<DiscordFrame> frames;
+    while (buffer->size() >= 8) {
+        const quint32 opcode = qFromLittleEndian<quint32>(buffer->constData());
+        const quint32 length = qFromLittleEndian<quint32>(buffer->constData() + 4);
+        if (buffer->size() < 8 + static_cast<qsizetype>(length))
+            break;
+        frames.append({opcode, buffer->mid(8, static_cast<qsizetype>(length))});
+        buffer->remove(0, 8 + static_cast<qsizetype>(length));
+    }
+    return frames;
+}
+
+QJsonObject discordRequest(const DiscordFrame &frame) {
+    return QJsonDocument::fromJson(frame.payload).object();
 }
 
 } // пространство имён
@@ -918,6 +951,116 @@ private slots:
         QVERIFY(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Metadata")).toMap().isEmpty());
     }
 
+    void discordPublishesActivityOnlyWhenEnabled() {
+        QTemporaryDir state, socketDir, music;
+        QDir root(music.path());
+        const Library album = makeLibrary(root, "Album", {"one.mp3"});
+        FakeAudioPlayer player;
+        Backend backend(&player, nullptr, false, state.path() + "/state.json");
+        backend.addFolder(QUrl::fromLocalFile(album.path));
+        backend.playPlaylist(0);
+        player.reportDuration(120);
+        QVERIFY(backend.playing());
+
+        QLocalServer server;
+        QVERIFY(server.listen(socketDir.path() + "/discord-ipc-0"));
+        DiscordRpc rpc(&backend, socketDir.path());
+        QTest::qWait(50);
+        QVERIFY(!server.hasPendingConnections());
+        QVERIFY(!backend.discordEnabled());
+
+        backend.toggleDiscord();
+        QVERIFY(backend.discordEnabled());
+        QCOMPARE(backend.notice(), QString("Discord Rich Presence enabled."));
+        QTRY_VERIFY_WITH_TIMEOUT(server.hasPendingConnections(), 3000);
+        QLocalSocket *client = server.nextPendingConnection();
+        QVERIFY(client);
+
+        QByteArray serverBuffer;
+        QList<DiscordFrame> frames;
+        auto collect = [&]() -> int {
+            frames.append(readDiscordFrames(client, &serverBuffer));
+            return frames.size();
+        };
+
+        QTRY_VERIFY_WITH_TIMEOUT(collect() > 0, 3000);
+        const DiscordFrame handshake = frames.takeFirst();
+        QCOMPARE(handshake.opcode, 0u);
+        const QJsonObject hello = QJsonDocument::fromJson(handshake.payload).object();
+        QCOMPARE(hello.value(QStringLiteral("v")).toInt(), 1);
+        QCOMPARE(hello.value(QStringLiteral("client_id")).toString(), QStringLiteral("1587287255263875226"));
+
+        QJsonObject ready;
+        ready.insert(QStringLiteral("cmd"), QStringLiteral("DISPATCH"));
+        ready.insert(QStringLiteral("evt"), QStringLiteral("READY"));
+        ready.insert(QStringLiteral("data"), QJsonObject());
+        client->write(discordFrame(1, QJsonDocument(ready).toJson(QJsonDocument::Compact)));
+        client->flush();
+
+        QTRY_VERIFY_WITH_TIMEOUT(collect() > 0, 3000);
+        QCOMPARE(frames.size(), 1);
+        DiscordFrame frame = frames.takeFirst();
+        QCOMPARE(frame.opcode, 1u);
+        QJsonObject request = discordRequest(frame);
+        QCOMPARE(request.value(QStringLiteral("cmd")).toString(), QStringLiteral("SET_ACTIVITY"));
+        QJsonObject args = request.value(QStringLiteral("args")).toObject();
+        QCOMPARE(args.value(QStringLiteral("pid")).toInteger(), QCoreApplication::applicationPid());
+        QJsonObject activity = args.value(QStringLiteral("activity")).toObject();
+        QCOMPARE(activity.value(QStringLiteral("type")).toInt(), 2);
+        QCOMPARE(activity.value(QStringLiteral("details")).toString(), QStringLiteral("one"));
+        QCOMPARE(activity.value(QStringLiteral("state")).toString(), QStringLiteral("Album"));
+        QJsonObject timestamps = activity.value(QStringLiteral("timestamps")).toObject();
+        const qint64 start = timestamps.value(QStringLiteral("start")).toInteger();
+        QCOMPARE(timestamps.value(QStringLiteral("end")).toInteger() - start, 120000LL);
+
+        // Перемотка сдвигает начало отсчёта, а не шлёт обновления каждый тик.
+        frames.clear();
+        backend.seek(30);
+        QTRY_VERIFY_WITH_TIMEOUT(collect() > 0, 3000);
+        QCOMPARE(frames.size(), 1);
+        request = discordRequest(frames.takeFirst());
+        activity = request.value(QStringLiteral("args")).toObject().value(QStringLiteral("activity")).toObject();
+        const qint64 seekStart = activity.value(QStringLiteral("timestamps")).toObject().value(QStringLiteral("start")).toInteger();
+        QVERIFY(qAbs((seekStart - start) + 30000) < 5000);
+
+        // Пауза и остановка снимают активность, продолжение возвращает её.
+        frames.clear();
+        backend.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(collect() > 0, 3000);
+        args = discordRequest(frames.takeFirst()).value(QStringLiteral("args")).toObject();
+        QVERIFY(args.value(QStringLiteral("activity")).isNull());
+
+        frames.clear();
+        backend.play();
+        QTRY_VERIFY_WITH_TIMEOUT(collect() > 0, 3000);
+        args = discordRequest(frames.takeFirst()).value(QStringLiteral("args")).toObject();
+        QCOMPARE(args.value(QStringLiteral("activity")).toObject().value(QStringLiteral("details")).toString(),
+                 QStringLiteral("one"));
+
+        frames.clear();
+        backend.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(collect() > 0, 3000);
+        args = discordRequest(frames.takeFirst()).value(QStringLiteral("args")).toObject();
+        QVERIFY(args.value(QStringLiteral("activity")).isNull());
+
+        frames.clear();
+        backend.play();
+        QTRY_VERIFY_WITH_TIMEOUT(collect() > 0, 3000);
+        args = discordRequest(frames.takeFirst()).value(QStringLiteral("args")).toObject();
+        QCOMPARE(args.value(QStringLiteral("activity")).toObject().value(QStringLiteral("details")).toString(),
+                 QStringLiteral("one"));
+
+        // Выключение сразу очищает карточку и закрывает сокет.
+        frames.clear();
+        backend.toggleDiscord();
+        QVERIFY(!backend.discordEnabled());
+        QCOMPARE(backend.notice(), QString("Discord Rich Presence disabled."));
+        QTRY_VERIFY_WITH_TIMEOUT(collect() > 0, 3000);
+        args = discordRequest(frames.takeFirst()).value(QStringLiteral("args")).toObject();
+        QVERIFY(args.value(QStringLiteral("activity")).isNull());
+        QTRY_VERIFY_WITH_TIMEOUT(client->state() == QLocalSocket::UnconnectedState, 3000);
+    }
+
     void unplayableFilesAreSkippedAndReported() {
         QTemporaryDir state, music;
         QDir root(music.path());
@@ -985,6 +1128,7 @@ private slots:
             backend.toggleRepeat(1);
             backend.setVolume(55);
             backend.selectPlaylist(1);
+            backend.setDiscordEnabled(true);
         }
         QVERIFY(QFileInfo::exists(statePath));
 
@@ -998,6 +1142,7 @@ private slots:
         QCOMPARE(restored.selectedPlaylist(), 1);
         QCOMPARE(restored.volume(), 55);
         QCOMPARE(player.volume, 55);
+        QVERIFY(restored.discordEnabled());
         QCOMPARE(restored.tracks().size(), 1);
         QCOMPARE(restored.tracks().first().toMap().value("title").toString(), QString("b"));
     }
@@ -1199,6 +1344,14 @@ private slots:
         auto *repeatButtonAfter = item(window->contentItem(), "repeatButton0");
         QVERIFY(repeatButtonAfter);
         QTRY_VERIFY(repeatButtonAfter->property("toggled").toBool());
+
+        // D включает и выключает Discord Rich Presence с сообщением в окне.
+        QVERIFY(!backend.discordEnabled());
+        QTest::keyClick(window, 'd');
+        QVERIFY(backend.discordEnabled());
+        QTRY_VERIFY(backend.notice().contains("Discord"));
+        QTest::keyClick(window, 'd');
+        QVERIFY(!backend.discordEnabled());
 
         // Добавляем вторую папку, переходим к ней Ctrl+Down, запускаем Return.
         backend.addFolder(QUrl::fromLocalFile(singles.path));

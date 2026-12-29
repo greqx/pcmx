@@ -43,6 +43,7 @@ ApplicationWindow {
     Shortcut { sequence: "Space"; enabled: !help.opened; onActivated: backend.togglePlay() }
     Shortcut { sequence: "Ctrl+O"; enabled: !help.opened; onActivated: backend.chooseFolder() }
     Shortcut { sequence: "L"; enabled: !help.opened; onActivated: if (backend.selectedPlaylist >= 0) backend.toggleRepeat(backend.selectedPlaylist) }
+    Shortcut { sequence: "D"; enabled: !help.opened; onActivated: backend.toggleDiscord() }
     Shortcut { sequence: "Left"; enabled: !help.opened; onActivated: backend.seekRelative(-5) }
     Shortcut { sequence: "Right"; enabled: !help.opened; onActivated: backend.seekRelative(5) }
     Shortcut { sequence: "Up"; enabled: !help.opened; onActivated: backend.adjustVolume(5) }
@@ -909,6 +910,7 @@ ApplicationWindow {
                     { keys: "Ctrl+↑ / Ctrl+↓", action: qsTr("Previous or next folder") },
                     { keys: "Return", action: qsTr("Play selected folder") },
                     { keys: "L", action: qsTr("Toggle repeat for selected folder") },
+                    { keys: "D", action: qsTr("Toggle Discord Rich Presence") },
                     { keys: "Ctrl+O", action: qsTr("Add folder") },
                     { keys: "Ctrl+R", action: qsTr("Rescan folders") },
                     { keys: "Q", action: qsTr("Quit") }

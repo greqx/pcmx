@@ -113,7 +113,48 @@ if [[ "${PCMX_SKIP_TESTS:-0}" != "1" ]]; then
 fi
 
 echo "Устанавливаю в $prefix..."
+# Иконку может вести набор иконок рабочего стола через симлинк и перерисовывать
+# её под текущую тему. Сохраняем такую ссылку, чтобы установка её не заменила.
+icon_path="$prefix/share/icons/hicolor/scalable/apps/pcmx.svg"
+icon_link_target=""
+if [[ -L "$icon_path" ]]; then
+    icon_link_target="$(readlink "$icon_path")"
+fi
 cmake --install "$build_dir" --prefix "$prefix"
+if [[ -n "$icon_link_target" ]]; then
+    ln -sfn "$icon_link_target" "$icon_path"
+fi
+
+# Наборы иконок Omarchy умеют перерисовывать иконки приложений в цветах темы,
+# если для приложения есть шаблон. Устанавливаем его в активный набор и
+# перерисовываем иконку, когда такой набор есть в системе.
+if command -v omarchy-theme-set-icons >/dev/null 2>&1 &&
+    [[ -d "$HOME/.local/state/omarchy/current/theme" ]]; then
+    icon_set="$(omarchy-icons-current --id 2>/dev/null || true)"
+    if [[ -z "$icon_set" && -r "$HOME/.local/state/omarchy/current/icons.name" ]]; then
+        IFS= read -r icon_set <"$HOME/.local/state/omarchy/current/icons.name"
+    fi
+    icon_set="${icon_set:-papercraft}"
+    if [[ "$icon_set" != "original" ]]; then
+        icon_template_dir="$HOME/.config/omarchy/icons/$icon_set"
+        mkdir -p "$icon_template_dir"
+        install -m 0644 "$root/share/pcmx.svg.tpl" "$icon_template_dir/pcmx.svg.tpl"
+
+        # Обычный файл мешает набору иконок заменить иконку своей ссылкой на
+        # перерисованный вариант. Убираем его только перед успешной отрисовкой
+        # и возвращаем запасную иконку, если она не получилась.
+        if [[ ! -L "$icon_path" ]]; then
+            rm -f "$icon_path"
+        fi
+        omarchy_root="$(cd "$(dirname "$(command -v omarchy-theme-set-icons)")/.." && pwd)"
+        if ! OMARCHY_PATH="${OMARCHY_PATH:-$omarchy_root}" omarchy-theme-set-icons >/dev/null 2>&1; then
+            echo "Не удалось перерисовать иконку в цветах темы, оставляю обычную." >&2
+        fi
+        if [[ ! -e "$icon_path" ]]; then
+            install -Dm644 "$root/share/pcmx.svg" "$icon_path"
+        fi
+    fi
+fi
 
 # В пользовательской установке прописываем абсолютный путь: лаунчер может не
 # знать про ~/.local/bin в PATH.

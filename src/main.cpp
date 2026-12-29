@@ -13,6 +13,7 @@
 #include <QWindow>
 
 #include "backend.h"
+#include "discordrpc.h"
 #include "mpris.h"
 #include "portalfilepicker.h"
 #include "theme.h"
@@ -53,6 +54,10 @@ int main(int argc, char *argv[]) {
     // MPRIS живёт рядом с окном и библиотекой: системный виджет видит тот же
     // трек и управляет им теми же действиями, что и кнопки pcmx.
     MprisService mpris(&backend, qobject_cast<QWindow *>(engine.rootObjects().constFirst()));
+
+    // Discord Rich Presence необязателен и по умолчанию выключен. Модуль сам
+    // переподключается к локальному сокету Discord, когда он появляется.
+    DiscordRpc discord(&backend);
 
     // С этими переменными приложение можно запустить без экрана, чтобы увидеть
     // окно: задать размер из PCMX_SCREENSHOT_SIZE, нажать клавиши из

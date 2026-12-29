@@ -32,6 +32,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentTitle READ currentTitle NOTIFY playbackChanged)
     Q_PROPERTY(QString currentArtist READ currentArtist NOTIFY playbackChanged)
     Q_PROPERTY(QString currentPlaylistName READ currentPlaylistName NOTIFY playbackChanged)
+    Q_PROPERTY(bool discordEnabled READ discordEnabled NOTIFY discordEnabledChanged)
 
 public:
     // Тесты передают поддельный движок, поддельный выбор папки, синхронное
@@ -59,6 +60,7 @@ public:
     QString currentTrackPath() const;
     QString currentPlaylistName() const;
     bool playbackRepeat() const;
+    bool discordEnabled() const { return m_discordEnabled; }
 
     Q_INVOKABLE void chooseFolder();
     Q_INVOKABLE void addFolder(const QUrl &folder);
@@ -73,6 +75,8 @@ public:
     Q_INVOKABLE void stop();
     Q_INVOKABLE void setPlaybackRepeat(bool enabled);
     Q_INVOKABLE void toggleRepeat(int index);
+    Q_INVOKABLE void setDiscordEnabled(bool enabled);
+    Q_INVOKABLE void toggleDiscord();
     Q_INVOKABLE void removePlaylist(int index);
     Q_INVOKABLE void next();
     Q_INVOKABLE void previous();
@@ -94,6 +98,7 @@ signals:
     void volumeChanged();
     void noticeChanged();
     void canPlayChanged();
+    void discordEnabledChanged();
 
 private:
     struct Track {
@@ -164,6 +169,7 @@ private:
     double m_position = 0;
     double m_duration = 0;
     int m_volume = 70;
+    bool m_discordEnabled = false;
     int m_failureCount = 0;
     bool m_canPlay = false;
     QString m_notice;

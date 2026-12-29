@@ -611,6 +611,19 @@ void Backend::toggleRepeat(int index) {
     saveState();
 }
 
+void Backend::setDiscordEnabled(bool enabled) {
+    if (m_discordEnabled == enabled)
+        return;
+    m_discordEnabled = enabled;
+    emit discordEnabledChanged();
+    setNotice(enabled ? tr("Discord Rich Presence enabled.") : tr("Discord Rich Presence disabled."));
+    saveState();
+}
+
+void Backend::toggleDiscord() {
+    setDiscordEnabled(!m_discordEnabled);
+}
+
 void Backend::removePlaylist(int index) {
     if (index < 0 || index >= m_playlists.size())
         return;
@@ -744,6 +757,7 @@ void Backend::loadState() {
 
     const QJsonObject root = document.object();
     m_volume = qBound(0, root.value(QStringLiteral("volume")).toInt(70), 100);
+    m_discordEnabled = root.value(QStringLiteral("discord")).toBool(false);
     const QJsonArray playlists = root.value(QStringLiteral("playlists")).toArray();
     QSet<QString> seen;
     for (const QJsonValue &value : playlists) {
@@ -783,6 +797,7 @@ void Backend::saveState() {
     root.insert(QStringLiteral("version"), 1);
     root.insert(QStringLiteral("selected"), m_selected);
     root.insert(QStringLiteral("volume"), m_volume);
+    root.insert(QStringLiteral("discord"), m_discordEnabled);
     root.insert(QStringLiteral("playlists"), playlists);
 
     const QFileInfo info(m_statePath);
