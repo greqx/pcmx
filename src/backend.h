@@ -56,7 +56,9 @@ public:
     QString notice() const { return m_notice; }
     QString currentTitle() const;
     QString currentArtist() const;
+    QString currentTrackPath() const;
     QString currentPlaylistName() const;
+    bool playbackRepeat() const;
 
     Q_INVOKABLE void chooseFolder();
     Q_INVOKABLE void addFolder(const QUrl &folder);
@@ -66,6 +68,10 @@ public:
     Q_INVOKABLE void playSelected();
     Q_INVOKABLE void playTrack(int index);
     Q_INVOKABLE void togglePlay();
+    Q_INVOKABLE void play();
+    Q_INVOKABLE void pause();
+    Q_INVOKABLE void stop();
+    Q_INVOKABLE void setPlaybackRepeat(bool enabled);
     Q_INVOKABLE void toggleRepeat(int index);
     Q_INVOKABLE void removePlaylist(int index);
     Q_INVOKABLE void next();
@@ -83,6 +89,7 @@ signals:
     void selectionChanged();
     void playbackChanged();
     void positionChanged();
+    void seeked(double seconds);
     void durationChanged();
     void volumeChanged();
     void noticeChanged();

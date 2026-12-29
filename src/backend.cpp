@@ -112,9 +112,21 @@ QString Backend::currentArtist() const {
     return playlist->tracks.at(m_currentTrack).artist;
 }
 
+QString Backend::currentTrackPath() const {
+    const Playlist *playlist = playlistById(m_playbackId);
+    if (!playlist || m_currentTrack < 0 || m_currentTrack >= playlist->tracks.size())
+        return {};
+    return playlist->tracks.at(m_currentTrack).path;
+}
+
 QString Backend::currentPlaylistName() const {
     const Playlist *playlist = playlistById(m_playbackId);
     return playlist ? playlist->name : QString();
+}
+
+bool Backend::playbackRepeat() const {
+    const int index = hasTrack() ? playbackPlaylist() : m_selected;
+    return index >= 0 && index < m_playlists.size() && m_playlists.at(index).repeat;
 }
 
 int Backend::indexOfId(const QString &id) const {
@@ -555,6 +567,41 @@ void Backend::togglePlay() {
     }
 }
 
+void Backend::play() {
+    if (m_state == Paused) {
+        m_player->setPaused(false);
+        setState(Playing);
+    } else if (m_state == Stopped) {
+        m_failureCount = 0;
+        playSelected();
+    }
+}
+
+void Backend::pause() {
+    if (m_state != Playing)
+        return;
+    m_player->setPaused(true);
+    setState(Paused);
+}
+
+void Backend::stop() {
+    if (m_state == Stopped && !hasTrack())
+        return;
+    clearNotice();
+    m_failureCount = 0;
+    stopPlayback(true);
+}
+
+void Backend::setPlaybackRepeat(bool enabled) {
+    const int index = hasTrack() ? playbackPlaylist() : m_selected;
+    if (index < 0 || index >= m_playlists.size() || m_playlists.at(index).repeat == enabled)
+        return;
+    m_playlists[index].repeat = enabled;
+    rebuildPlaylists();
+    emit playlistsChanged();
+    saveState();
+}
+
 void Backend::toggleRepeat(int index) {
     if (index < 0 || index >= m_playlists.size())
         return;
@@ -650,6 +697,7 @@ void Backend::seek(double seconds) {
     if (qAbs(target - m_position) >= 0.0001) {
         m_position = target;
         emit positionChanged();
+        emit seeked(m_position);
     }
 }
 

@@ -10,8 +10,10 @@
 #include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
+#include <QWindow>
 
 #include "backend.h"
+#include "mpris.h"
 #include "portalfilepicker.h"
 #include "theme.h"
 #include "translator.h"
@@ -47,6 +49,10 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    // MPRIS живёт рядом с окном и библиотекой: системный виджет видит тот же
+    // трек и управляет им теми же действиями, что и кнопки pcmx.
+    MprisService mpris(&backend, qobject_cast<QWindow *>(engine.rootObjects().constFirst()));
 
     // С этими переменными приложение можно запустить без экрана, чтобы увидеть
     // окно: задать размер из PCMX_SCREENSHOT_SIZE, нажать клавиши из

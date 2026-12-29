@@ -1,11 +1,20 @@
 // Copyright (c) 2026 Greg
+#include <QDBusArgument>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusObjectPath>
+#include <QDBusPendingCallWatcher>
+#include <QDBusVariant>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -20,6 +29,7 @@
 #include "audioplayer.h"
 #include "backend.h"
 #include "filepicker.h"
+#include "mpris.h"
 #include "mpvplayer.h"
 #include "theme.h"
 #include "translator.h"
@@ -217,7 +227,142 @@ Library makeLibrary(const QDir &root, const QString &name, const QStringList &fi
     return {name, path};
 }
 
+const QString kMprisName = QStringLiteral("org.mpris.MediaPlayer2.pcmx");
+const QString kMprisPath = QStringLiteral("/org/mpris/MediaPlayer2");
+const QString kMprisRoot = QStringLiteral("org.mpris.MediaPlayer2");
+const QString kMprisPlayer = QStringLiteral("org.mpris.MediaPlayer2.Player");
+
+// Отдельная шина на время теста: проверяем настоящие D-Bus-вызовы, не
+// зависим от рабочего стола и не регистрируем тестовый сервис у пользователя.
+class TestBus {
+public:
+    bool start() {
+        const QString daemon = QStandardPaths::findExecutable("dbus-daemon");
+        if (daemon.isEmpty())
+            return false;
+        process.start(daemon, {"--session", "--nofork", "--print-address=1", "--print-pid=1"});
+        if (!process.waitForStarted(3000))
+            return false;
+        QByteArray output;
+        QElapsedTimer timer;
+        timer.start();
+        while (output.count('\n') < 2 && timer.elapsed() < 3000) {
+            if (process.waitForReadyRead(100))
+                output += process.readAllStandardOutput();
+        }
+        output += process.readAllStandardOutput();
+        const QList<QByteArray> lines = output.split('\n');
+        if (lines.size() < 2)
+            return false;
+        address = QString::fromLocal8Bit(lines.at(0)).trimmed();
+        return !address.isEmpty();
+    }
+
+    ~TestBus() {
+        QDBusConnection::disconnectFromBus(clientName);
+        QDBusConnection::disconnectFromBus(serviceName);
+        if (process.state() != QProcess::NotRunning) {
+            process.terminate();
+            if (!process.waitForFinished(1000)) {
+                process.kill();
+                process.waitForFinished();
+            }
+        }
+    }
+
+    QProcess process;
+    QString address;
+    const QString serviceName = QStringLiteral("pcmx_test_service");
+    const QString clientName = QStringLiteral("pcmx_test_client");
+};
+
+// QDBusMessage отдаёт вложенные значения как QDBusVariant и QDBusArgument;
+// разворачиваем их, чтобы тест сравнивал обычные QString и QVariantMap.
+QVariant unwrapDbus(QVariant value) {
+    if (value.metaType() == QMetaType::fromType<QDBusVariant>())
+        return unwrapDbus(value.value<QDBusVariant>().variant());
+    if (value.metaType() == QMetaType::fromType<QDBusArgument>()) {
+        QDBusArgument argument = value.value<QDBusArgument>();
+        if (argument.currentType() == QDBusArgument::MapType) {
+            QVariantMap map;
+            argument >> map;
+            for (auto it = map.begin(); it != map.end(); ++it)
+                it.value() = unwrapDbus(it.value());
+            return map;
+        }
+        if (argument.currentType() == QDBusArgument::ArrayType) {
+            QStringList list;
+            argument >> list;
+            return list;
+        }
+    }
+    return value;
+}
+
+QVariantMap unwrapDbusMap(const QVariantMap &map) {
+    QVariantMap result;
+    for (auto it = map.cbegin(); it != map.cend(); ++it)
+        result.insert(it.key(), unwrapDbus(it.value()));
+    return result;
+}
+
+// Синхронный вызов из того же потока, где живёт сервис: локальный цикл
+// событий успевает обслужить входящий вызов, в отличие от bus.call().
+QDBusMessage callAndWait(const QDBusConnection &bus, const QDBusMessage &message) {
+    const QDBusPendingCall pending = bus.asyncCall(message, 5000);
+    QDBusPendingCallWatcher watcher(pending);
+    if (!watcher.isFinished()) {
+        QEventLoop loop;
+        QObject::connect(&watcher, &QDBusPendingCallWatcher::finished, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return pending.reply();
+}
+
+QVariant getMprisProperty(const QDBusConnection &bus, const QString &interface, const QString &name) {
+    QDBusMessage call = QDBusMessage::createMethodCall(kMprisName, kMprisPath, QStringLiteral("org.freedesktop.DBus.Properties"),
+                                                       QStringLiteral("Get"));
+    call << interface << name;
+    const QDBusMessage reply = callAndWait(bus, call);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
+        return {};
+    return unwrapDbus(reply.arguments().constFirst());
+}
+
+bool setMprisProperty(const QDBusConnection &bus, const QString &interface, const QString &name, const QVariant &value) {
+    QDBusMessage call = QDBusMessage::createMethodCall(kMprisName, kMprisPath, QStringLiteral("org.freedesktop.DBus.Properties"),
+                                                       QStringLiteral("Set"));
+    call << interface << name << QVariant::fromValue(QDBusVariant(value));
+    return callAndWait(bus, call).type() == QDBusMessage::ReplyMessage;
+}
+
+bool callMprisPlayer(const QDBusConnection &bus, const QString &method, const QList<QVariant> &args = {}) {
+    QDBusMessage call = QDBusMessage::createMethodCall(kMprisName, kMprisPath, kMprisPlayer, method);
+    call.setArguments(args);
+    return callAndWait(bus, call).type() == QDBusMessage::ReplyMessage;
+}
+
+bool callMprisRoot(const QDBusConnection &bus, const QString &method) {
+    const QDBusMessage call = QDBusMessage::createMethodCall(kMprisName, kMprisPath, kMprisRoot, method);
+    return callAndWait(bus, call).type() == QDBusMessage::ReplyMessage;
+}
+
 } // пространство имён
+
+class DBusWatcher : public QObject {
+    Q_OBJECT
+
+public:
+    QList<QVariantMap> changed;
+    QList<qlonglong> seeked;
+
+public slots:
+    void propertiesChanged(const QString &interface, const QVariantMap &properties, const QStringList &invalidated) {
+        if (interface == kMprisPlayer && invalidated.isEmpty())
+            changed.append(unwrapDbusMap(properties));
+    }
+    void handleSeeked(qlonglong position) { seeked.append(position); }
+};
 
 class PcmxTests : public QObject {
     Q_OBJECT
@@ -586,6 +731,191 @@ private slots:
         QCOMPARE(backend.volume(), 100);
         backend.setVolume(-5);
         QCOMPARE(backend.volume(), 0);
+    }
+
+    void mprisExposesAndControlsPlayback() {
+        QTemporaryDir state, music;
+        QDir root(music.path());
+        const Library album = makeLibrary(root, "Album", {"one.mp3", "two.mp3"});
+        FakeAudioPlayer player;
+        Backend backend(&player, nullptr, false, state.path() + "/state.json");
+        backend.addFolder(QUrl::fromLocalFile(album.path));
+
+        TestBus testBus;
+        if (!testBus.start())
+            QSKIP("dbus-daemon is needed for the MPRIS test");
+        const QDBusConnection serviceBus = QDBusConnection::connectToBus(testBus.address, testBus.serviceName);
+        QVERIFY2(serviceBus.isConnected(), qPrintable(serviceBus.lastError().message()));
+        QDBusConnection clientBus = QDBusConnection::connectToBus(testBus.address, testBus.clientName);
+        QVERIFY2(clientBus.isConnected(), qPrintable(clientBus.lastError().message()));
+
+        MprisService service(&backend, nullptr, serviceBus);
+        DBusWatcher watcher;
+        QVERIFY(clientBus.connect(kMprisName, kMprisPath, QStringLiteral("org.freedesktop.DBus.Properties"),
+                                  QStringLiteral("PropertiesChanged"), &watcher,
+                                  SLOT(propertiesChanged(QString,QVariantMap,QStringList))));
+        QVERIFY(clientBus.connect(kMprisName, kMprisPath, kMprisPlayer, QStringLiteral("Seeked"), &watcher,
+                                  SLOT(handleSeeked(qlonglong))));
+
+        QDBusMessage introspect = QDBusMessage::createMethodCall(
+            kMprisName, kMprisPath, QStringLiteral("org.freedesktop.DBus.Introspectable"), QStringLiteral("Introspect"));
+        const QString xml = callAndWait(clientBus, introspect).arguments().value(0).toString();
+        QVERIFY(xml.contains(QStringLiteral("org.mpris.MediaPlayer2.Player")));
+        QVERIFY(xml.contains(QStringLiteral("name=\"Quit\"")));
+        QVERIFY(xml.contains(QStringLiteral("name=\"SetPosition\"")));
+        QVERIFY(xml.contains(QStringLiteral("name=\"OpenUri\"")));
+
+        QCOMPARE(getMprisProperty(clientBus, kMprisRoot, QStringLiteral("Identity")).toString(), QString("pcmx"));
+        QCOMPARE(getMprisProperty(clientBus, kMprisRoot, QStringLiteral("DesktopEntry")).toString(), QString("pcmx"));
+        QCOMPARE(getMprisProperty(clientBus, kMprisRoot, QStringLiteral("SupportedUriSchemes")).toStringList(),
+                 QStringList({"file"}));
+        QVERIFY(getMprisProperty(clientBus, kMprisRoot, QStringLiteral("CanQuit")).toBool());
+        QVERIFY(!getMprisProperty(clientBus, kMprisRoot, QStringLiteral("HasTrackList")).toBool());
+        QVERIFY(callMprisRoot(clientBus, QStringLiteral("Raise")));
+
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("PlaybackStatus")).toString(),
+                 QString("Stopped"));
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus")).toString(), QString("None"));
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Rate")).toDouble(), 1.0);
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("MinimumRate")).toDouble(), 1.0);
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("MaximumRate")).toDouble(), 1.0);
+        QVERIFY(!getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Shuffle")).toBool());
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Volume")).toDouble(), 0.7);
+        QVERIFY(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("CanPlay")).toBool());
+        QVERIFY(!getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("CanPause")).toBool());
+        QVERIFY(!getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("CanSeek")).toBool());
+        QVERIFY(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("CanControl")).toBool());
+        QVERIFY(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Metadata")).toMap().isEmpty());
+
+        // Play запускает выбранную папку, а виджет получает статус, метаданные
+        // и изменившиеся возможности одним PropertiesChanged без Position.
+        watcher.changed.clear();
+        QVERIFY(callMprisPlayer(clientBus, QStringLiteral("Play")));
+        QVERIFY(backend.playing());
+        QCOMPARE(backend.currentTrack(), 0);
+        QTRY_COMPARE(watcher.changed.size(), 1);
+        const QVariantMap started = watcher.changed.takeFirst();
+        QCOMPARE(started.value("PlaybackStatus").toString(), QString("Playing"));
+        QVERIFY(started.contains(QStringLiteral("Metadata")));
+        QVERIFY(started.contains(QStringLiteral("CanPause")));
+        QVERIFY(started.contains(QStringLiteral("CanSeek")));
+        QVERIFY(!started.contains(QStringLiteral("Position")));
+        QVERIFY(!started.contains(QStringLiteral("Volume")));
+        QVERIFY(!started.contains(QStringLiteral("LoopStatus")));
+
+        QVariantMap metadata = getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Metadata")).toMap();
+        QCOMPARE(metadata.value("xesam:title").toString(), QString("one"));
+        QVERIFY(!metadata.contains(QStringLiteral("mpris:length")));
+        QVERIFY(metadata.value("xesam:url").toString().endsWith("/one.mp3"));
+        const QString trackId = metadata.value("mpris:trackid").value<QDBusObjectPath>().path();
+        QVERIFY2(QRegularExpression("^/org/pcmx/track/[0-9a-f]{40}$").match(trackId).hasMatch(), qPrintable(trackId));
+
+        // Длительность приходит уже во время воспроизведения и обновляет
+        // только Metadata.
+        watcher.changed.clear();
+        player.reportDuration(42.5);
+        QTRY_COMPARE(watcher.changed.size(), 1);
+        const QVariantMap lengthUpdate = watcher.changed.takeFirst();
+        QCOMPARE(lengthUpdate.keys(), QStringList({"Metadata"}));
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Metadata"))
+                     .toMap()
+                     .value("mpris:length")
+                     .toLongLong(),
+                 42500000LL);
+
+        watcher.changed.clear();
+        QVERIFY(callMprisPlayer(clientBus, QStringLiteral("Pause")));
+        QVERIFY(backend.paused());
+        QVERIFY(player.paused);
+        QTRY_COMPARE(watcher.changed.size(), 1);
+        QCOMPARE(watcher.changed.takeFirst().value("PlaybackStatus").toString(), QString("Paused"));
+        watcher.changed.clear();
+        QVERIFY(callMprisPlayer(clientBus, QStringLiteral("PlayPause")));
+        QVERIFY(backend.playing());
+        QTRY_COMPARE(watcher.changed.size(), 1);
+        QCOMPARE(watcher.changed.takeFirst().value("PlaybackStatus").toString(), QString("Playing"));
+
+        // Громкость MPRIS лежит в диапазоне 0..1 и возвращается в проценты pcmx.
+        watcher.changed.clear();
+        QVERIFY(setMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Volume"), 0.34));
+        QCOMPARE(backend.volume(), 34);
+        QCOMPARE(player.volume, 34);
+        QTRY_COMPARE(watcher.changed.size(), 1);
+        const QVariantMap volumeUpdate = watcher.changed.takeFirst();
+        QCOMPARE(volumeUpdate.keys(), QStringList({"Volume"}));
+        QCOMPARE(volumeUpdate.value("Volume").toDouble(), 0.34);
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Volume")).toDouble(), 0.34);
+
+        // Повтор папки — это Playlist. Повтор одного трека pcmx не поддерживает,
+        // поэтому значение Track не меняет состояние и не вводит виджет в заблуждение.
+        watcher.changed.clear();
+        QVERIFY(setMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus"), QStringLiteral("Playlist")));
+        QVERIFY(backend.playbackRepeat());
+        QTRY_COMPARE(watcher.changed.size(), 1);
+        const QVariantMap loopUpdate = watcher.changed.takeFirst();
+        QCOMPARE(loopUpdate.keys(), QStringList({"LoopStatus"}));
+        QCOMPARE(loopUpdate.value("LoopStatus").toString(), QString("Playlist"));
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus")).toString(), QString("Playlist"));
+        QVERIFY(setMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus"), QStringLiteral("Track")));
+        QTest::qWait(30);
+        QVERIFY(watcher.changed.isEmpty());
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus")).toString(), QString("Playlist"));
+        QVERIFY(setMprisProperty(clientBus, kMprisPlayer, QStringLiteral("LoopStatus"), QStringLiteral("None")));
+        QVERIFY(!backend.playbackRepeat());
+        QTRY_COMPARE(watcher.changed.size(), 1);
+        QCOMPARE(watcher.changed.takeFirst().value("LoopStatus").toString(), QString("None"));
+
+        // Перемотка приходит как Seeked, а Position не рассылается в
+        // PropertiesChanged при каждом тике.
+        watcher.changed.clear();
+        watcher.seeked.clear();
+        QVERIFY(callMprisPlayer(clientBus, QStringLiteral("Seek"), {QVariant::fromValue<qlonglong>(5000000)}));
+        QTRY_COMPARE(watcher.seeked.size(), 1);
+        QCOMPARE(watcher.seeked.takeFirst(), 5000000LL);
+        QCOMPARE(backend.position(), 5.0);
+        QCOMPARE(player.lastSeek, 5.0);
+        QVERIFY(watcher.changed.isEmpty());
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Position")).toLongLong(), 5000000LL);
+
+        QVERIFY(callMprisPlayer(clientBus, QStringLiteral("SetPosition"),
+                                {QVariant::fromValue(QDBusObjectPath(trackId)), QVariant::fromValue<qlonglong>(12000000)}));
+        QTRY_COMPARE(watcher.seeked.size(), 1);
+        QCOMPARE(watcher.seeked.takeFirst(), 12000000LL);
+        QCOMPARE(backend.position(), 12.0);
+        QVERIFY(callMprisPlayer(clientBus, QStringLiteral("SetPosition"),
+                                {QVariant::fromValue(QDBusObjectPath(QStringLiteral("/org/pcmx/track/wrong"))),
+                                 QVariant::fromValue<qlonglong>(3000000)}));
+        QTest::qWait(30);
+        QVERIFY(watcher.seeked.isEmpty());
+        QCOMPARE(backend.position(), 12.0);
+
+        watcher.changed.clear();
+        QVERIFY(callMprisPlayer(clientBus, QStringLiteral("Next")));
+        QCOMPARE(backend.currentTrack(), 1);
+        QTRY_VERIFY(!watcher.changed.isEmpty());
+        QCOMPARE(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Metadata"))
+                     .toMap()
+                     .value("xesam:title")
+                     .toString(),
+                 QString("two"));
+        watcher.changed.clear();
+        QVERIFY(callMprisPlayer(clientBus, QStringLiteral("Previous")));
+        QCOMPARE(backend.currentTrack(), 0);
+        QTRY_VERIFY(!watcher.changed.isEmpty());
+
+        watcher.changed.clear();
+        QVERIFY(callMprisPlayer(clientBus, QStringLiteral("Stop")));
+        QVERIFY(!backend.hasTrack());
+        QVERIFY(!backend.playing());
+        QVERIFY(player.stops > 0);
+        QTRY_COMPARE(watcher.changed.size(), 1);
+        const QVariantMap stopped = watcher.changed.takeFirst();
+        QCOMPARE(stopped.value("PlaybackStatus").toString(), QString("Stopped"));
+        QVERIFY(stopped.contains(QStringLiteral("Metadata")));
+        QVERIFY(stopped.value("Metadata").toMap().isEmpty());
+        QVERIFY(stopped.contains(QStringLiteral("CanSeek")));
+        QVERIFY(!stopped.value("CanSeek").toBool());
+        QVERIFY(getMprisProperty(clientBus, kMprisPlayer, QStringLiteral("Metadata")).toMap().isEmpty());
     }
 
     void unplayableFilesAreSkippedAndReported() {
