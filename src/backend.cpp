@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -293,7 +294,34 @@ void Backend::applyScan(const ScanResult &result) {
     if (playlist.id == m_playbackId && hasTrack() && m_currentTrack < playlist.tracks.size())
         playingPath = playlist.tracks.at(m_currentTrack).path;
 
-    playlist.tracks = result.tracks;
+    if (result.missing) {
+        playlist.tracks.clear();
+    } else if (playlist.order.isEmpty()) {
+        playlist.tracks = result.tracks;
+    } else {
+        // Сохраняем перестановку, выкидываем исчезнувшие файлы и дописываем
+        // новые в естественном порядке сканера.
+        QHash<QString, int> byPath;
+        for (int i = 0; i < result.tracks.size(); ++i)
+            byPath.insert(result.tracks.at(i).path, i);
+        QVector<Track> ordered;
+        ordered.reserve(result.tracks.size());
+        QSet<int> used;
+        for (const QString &path : playlist.order) {
+            const auto it = byPath.constFind(path);
+            if (it != byPath.cend() && !used.contains(it.value())) {
+                ordered.append(result.tracks.at(it.value()));
+                used.insert(it.value());
+            }
+        }
+        for (int i = 0; i < result.tracks.size(); ++i)
+            if (!used.contains(i))
+                ordered.append(result.tracks.at(i));
+        playlist.tracks = ordered;
+        playlist.order.clear();
+        for (const Track &track : playlist.tracks)
+            playlist.order.append(track.path);
+    }
     playlist.missing = result.missing;
     playlist.scanning = false;
 
@@ -554,6 +582,44 @@ void Backend::playTrack(int index) {
     startTrack(playlist.id, index);
 }
 
+void Backend::moveTrack(int from, int to) {
+    if (m_selected < 0 || m_selected >= m_playlists.size())
+        return;
+    Playlist &playlist = m_playlists[m_selected];
+    const int count = playlist.tracks.size();
+    if (from < 0 || from >= count || to < 0 || to >= count || from == to)
+        return;
+
+    const Track moved = playlist.tracks.takeAt(from);
+    playlist.tracks.insert(to, moved);
+
+    // Если переставляют текущий трек или строку вокруг него, сдвигаем индекс
+    // так, чтобы играющий файл остался тем же.
+    if (playlist.id == m_playbackId && hasTrack()) {
+        int next = m_currentTrack;
+        if (m_currentTrack == from) {
+            next = to;
+        } else if (from < m_currentTrack && to >= m_currentTrack) {
+            --next;
+        } else if (from > m_currentTrack && to <= m_currentTrack) {
+            ++next;
+        }
+        if (next != m_currentTrack) {
+            m_currentTrack = next;
+            emit playbackChanged();
+        }
+    }
+
+    playlist.order.clear();
+    playlist.order.reserve(playlist.tracks.size());
+    for (const Track &track : playlist.tracks)
+        playlist.order.append(track.path);
+
+    rebuildTracks();
+    emit tracksChanged();
+    saveState();
+}
+
 void Backend::togglePlay() {
     if (m_state == Playing) {
         m_player->setPaused(true);
@@ -772,6 +838,12 @@ void Backend::loadState() {
         const QString name = QFileInfo(path).fileName();
         playlist.name = name.isEmpty() ? path : name;
         playlist.repeat = object.value(QStringLiteral("repeat")).toBool(false);
+        const QJsonArray order = object.value(QStringLiteral("order")).toArray();
+        for (const QJsonValue &entry : order) {
+            const QString trackPath = QDir::cleanPath(entry.toString());
+            if (!trackPath.isEmpty() && QDir::isAbsolutePath(trackPath))
+                playlist.order.append(trackPath);
+        }
         m_playlists.append(playlist);
     }
     if (!m_playlists.isEmpty()) {
@@ -791,6 +863,12 @@ void Backend::saveState() {
         QJsonObject object;
         object.insert(QStringLiteral("path"), playlist.path);
         object.insert(QStringLiteral("repeat"), playlist.repeat);
+        if (!playlist.order.isEmpty()) {
+            QJsonArray order;
+            for (const QString &trackPath : playlist.order)
+                order.append(trackPath);
+            object.insert(QStringLiteral("order"), order);
+        }
         playlists.append(object);
     }
     QJsonObject root;

@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantList>
@@ -69,6 +70,7 @@ public:
     Q_INVOKABLE void playPlaylist(int index);
     Q_INVOKABLE void playSelected();
     Q_INVOKABLE void playTrack(int index);
+    Q_INVOKABLE void moveTrack(int from, int to);
     Q_INVOKABLE void togglePlay();
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
@@ -113,6 +115,9 @@ private:
         QString path;
         QString name;
         QVector<Track> tracks;
+        // Пользовательский порядок путей; пустой означает естественную
+        // сортировку сканера.
+        QStringList order;
         bool repeat = false;
         bool missing = false;
         bool scanning = false;

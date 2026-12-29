@@ -642,6 +642,63 @@ private slots:
         QVERIFY(backend.notice().isEmpty());
     }
 
+    void trackOrderCanBeChangedAndPersists() {
+        QTemporaryDir state, music;
+        QDir root(music.path());
+        const Library album = makeLibrary(root, "Album", {"1.mp3", "2.mp3", "3.mp3", "4.mp3"});
+        const QString statePath = state.path() + "/state.json";
+
+        {
+            FakeAudioPlayer player;
+            Backend backend(&player, nullptr, false, statePath);
+            backend.addFolder(QUrl::fromLocalFile(album.path));
+            backend.playPlaylist(0);
+            QCOMPARE(backend.currentTitle(), QString("1"));
+            const int loadsBefore = player.loads.size();
+
+            // Текущий трек переезжает вместе со своей строкой, но не перезапускается.
+            backend.moveTrack(0, 2);
+            QStringList titles;
+            for (const QVariant &track : backend.tracks())
+                titles << track.toMap().value("title").toString();
+            QCOMPARE(titles, QStringList({"2", "3", "1", "4"}));
+            QCOMPARE(backend.currentTrack(), 2);
+            QCOMPARE(backend.currentTitle(), QString("1"));
+            QCOMPARE(player.loads.size(), loadsBefore);
+
+            // Следующий трек берётся из нового порядка.
+            backend.next();
+            QCOMPARE(backend.currentTitle(), QString("4"));
+            backend.moveTrack(3, 1);
+            QCOMPARE(backend.currentTrack(), 1);
+            QCOMPARE(backend.currentTitle(), QString("4"));
+            titles.clear();
+            for (const QVariant &track : backend.tracks())
+                titles << track.toMap().value("title").toString();
+            QCOMPARE(titles, QStringList({"2", "4", "3", "1"}));
+
+            // Некорректные индексы и пересканирование порядок не ломают.
+            backend.moveTrack(-1, 0);
+            backend.moveTrack(0, 99);
+            backend.rescan();
+            titles.clear();
+            for (const QVariant &track : backend.tracks())
+                titles << track.toMap().value("title").toString();
+            QCOMPARE(titles, QStringList({"2", "4", "3", "1"}));
+        }
+
+        // После перезапуска порядок сохраняется, исчезнувшие файлы выпадают,
+        // а новые дописываются в конец.
+        QVERIFY(QFile::remove(album.path + "/3.mp3"));
+        QVERIFY(touch(album.path + "/5.mp3"));
+        FakeAudioPlayer player;
+        Backend restored(&player, nullptr, false, statePath);
+        QStringList titles;
+        for (const QVariant &track : restored.tracks())
+            titles << track.toMap().value("title").toString();
+        QCOMPARE(titles, QStringList({"2", "4", "1", "5"}));
+    }
+
     void pickerOpensAndItsErrorsAreShown() {
         QTemporaryDir state, music;
         QDir root(music.path());
@@ -1392,6 +1449,71 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowReordersTracksByDragging() {
+        QTemporaryDir dir, music;
+        QDir root(music.path());
+        const Library album = makeLibrary(root, "Album", {"1.mp3", "2.mp3", "3.mp3"});
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakeAudioPlayer player;
+        Backend backend(&player, nullptr, false, dir.path() + "/state.json");
+        backend.addFolder(QUrl::fromLocalFile(album.path));
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(900, 600);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *trackList = item(window->contentItem(), "trackList");
+        QVERIFY(trackList);
+        QTRY_VERIFY(trackList->height() >= 3 * trackList->property("rowHeight").toReal());
+        const qreal rowHeight = trackList->property("rowHeight").toReal();
+        auto rowPoint = [&](int row) {
+            return trackList->mapToScene(QPointF(trackList->width() / 2, row * rowHeight + rowHeight / 2)).toPoint();
+        };
+        auto dragRow = [&](int from, int to) {
+            const QPoint start = rowPoint(from);
+            const QPoint finish = rowPoint(to);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start, 10);
+            QTest::mouseMove(window, QPoint(start.x(), start.y() + 12), 10);
+            QTest::mouseMove(window, finish, 10);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, finish, 10);
+        };
+
+        dragRow(0, 2);
+        QTRY_COMPARE(backend.tracks().size(), 3);
+        QTRY_COMPARE(backend.tracks().at(0).toMap().value("title").toString(), QString("2"));
+        QCOMPARE(backend.tracks().at(1).toMap().value("title").toString(), QString("3"));
+        QCOMPARE(backend.tracks().at(2).toMap().value("title").toString(), QString("1"));
+
+        dragRow(2, 0);
+        QTRY_COMPARE(backend.tracks().at(0).toMap().value("title").toString(), QString("1"));
+        QCOMPARE(backend.tracks().at(1).toMap().value("title").toString(), QString("2"));
+        QCOMPARE(backend.tracks().at(2).toMap().value("title").toString(), QString("3"));
+
+        // Обычный клик по строке по-прежнему запускает трек.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, rowPoint(1), 10);
+        QCOMPARE(backend.currentTitle(), QString("2"));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

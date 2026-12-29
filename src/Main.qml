@@ -605,7 +605,9 @@ ApplicationWindow {
                             }
                         }
 
-                        // Треки выбранной папки.
+                        // Треки выбранной папки. Перетаскивание обрабатывает
+                        // прозрачная область поверх списка: так строка не
+                        // теряет захват, когда список прокручивается.
                         ListView {
                             id: trackList
                             objectName: "trackList"
@@ -618,6 +620,34 @@ ApplicationWindow {
                             model: backend.tracks
                             boundsBehavior: Flickable.StopAtBounds
 
+                            readonly property int rowHeight: 56
+                            property int hoverIndex: -1
+                            property int dragIndex: -1
+                            property int dropIndex: -1
+                            property real dragViewportY: 0
+                            property bool dragMoved: false
+                            readonly property bool dragging: dragIndex >= 0
+                            readonly property real dropLineY: dropIndex < dragIndex
+                                ? dropIndex * rowHeight
+                                : (dropIndex + 1) * rowHeight
+
+                            function rowAt(viewportY) {
+                                if (count <= 0)
+                                    return -1;
+                                const y = contentY + Math.max(0, Math.min(height - 1, viewportY));
+                                return Math.max(0, Math.min(count - 1, Math.floor(y / rowHeight)));
+                            }
+                            function cancelDrag() {
+                                dragIndex = -1;
+                                dropIndex = -1;
+                            }
+                            onVisibleChanged: {
+                                if (!visible) {
+                                    hoverIndex = -1;
+                                    cancelDrag();
+                                }
+                            }
+
                             delegate: Rectangle {
                                 id: trackRow
                                 required property int index
@@ -626,12 +656,13 @@ ApplicationWindow {
                                 readonly property bool active: backend.hasTrack
                                                                   && backend.playbackPlaylist === backend.selectedPlaylist
                                                                   && trackRow.index === backend.currentTrack
+                                readonly property bool hovered: win.showTracks && !trackList.dragging
+                                                                && trackRow.index === trackList.hoverIndex
 
                                 width: ListView.view.width
-                                height: 56
-                                color: active ? win.accentFill : trackHover.hovered ? win.faintFill : "transparent"
-
-                                HoverHandler { id: trackHover }
+                                height: trackList.rowHeight
+                                color: active ? win.accentFill : hovered ? win.faintFill : "transparent"
+                                opacity: trackList.dragging && trackList.dragIndex === trackRow.index ? 0.35 : 1
 
                                 Rectangle {
                                     visible: trackRow.active
@@ -640,11 +671,6 @@ ApplicationWindow {
                                     width: 3
                                     height: 28
                                     color: theme.accent
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    onClicked: backend.playTrack(trackRow.index)
                                 }
 
                                 RowLayout {
@@ -717,7 +743,121 @@ ApplicationWindow {
                                         color: theme.colors.muted
                                         font.pixelSize: 11
                                     }
+
+                                    Icon {
+                                        name: "drag"
+                                        size: 14
+                                        color: theme.colors.muted
+                                        opacity: 0.6
+                                    }
                                 }
+                            }
+                        }
+
+                        Rectangle {
+                            objectName: "trackDropIndicator"
+                            visible: win.showTracks && trackList.dragging
+                                     && trackList.dropIndex >= 0 && trackList.dropIndex !== trackList.dragIndex
+                            z: 3
+                            x: trackList.x
+                            width: trackList.width
+                            height: 2
+                            color: theme.accent
+                            y: trackList.y + Math.max(0, Math.min(trackList.height - height,
+                                trackList.dropLineY - trackList.contentY - 1))
+                        }
+
+                        Timer {
+                            id: dragScrollTimer
+                            interval: 16
+                            repeat: true
+                            running: trackList.dragging
+                            onTriggered: {
+                                const edge = 36;
+                                let step = 0;
+                                if (trackList.dragViewportY < edge)
+                                    step = -Math.min(12, Math.max(1, Math.ceil((edge - trackList.dragViewportY) / 3)));
+                                else if (trackList.dragViewportY > trackList.height - edge)
+                                    step = Math.min(12, Math.max(1, Math.ceil((trackList.dragViewportY - (trackList.height - edge)) / 3)));
+                                if (step === 0)
+                                    return;
+                                const maxY = Math.max(0, trackList.contentHeight - trackList.height);
+                                const nextY = Math.max(0, Math.min(maxY, trackList.contentY + step));
+                                if (nextY === trackList.contentY)
+                                    return;
+                                trackList.contentY = nextY;
+                                trackList.dropIndex = trackList.rowAt(trackList.dragViewportY);
+                            }
+                        }
+
+                        MouseArea {
+                            id: trackInput
+                            objectName: "trackInput"
+                            visible: win.showTracks
+                            enabled: win.showTracks
+                            anchors.fill: trackList
+                            hoverEnabled: true
+                            preventStealing: true
+                            acceptedButtons: Qt.LeftButton
+                            z: 4
+                            property real pressY: 0
+                            property int pressRow: -1
+
+                            cursorShape: trackList.dragging ? Qt.ClosedHandCursor
+                                       : trackList.hoverIndex >= 0 ? Qt.OpenHandCursor
+                                       : Qt.ArrowCursor
+
+                            onPressed: function(mouse) {
+                                pressY = mouse.y;
+                                pressRow = trackList.rowAt(mouse.y);
+                                trackList.dragMoved = false;
+                            }
+                            onPositionChanged: function(mouse) {
+                                if (!pressed) {
+                                    trackList.hoverIndex = trackList.rowAt(mouse.y);
+                                    return;
+                                }
+                                if (trackList.dragIndex < 0) {
+                                    if (Math.abs(mouse.y - pressY) < 6 || pressRow < 0)
+                                        return;
+                                    trackList.dragMoved = true;
+                                    trackList.dragIndex = pressRow;
+                                    trackList.dragViewportY = mouse.y;
+                                    trackList.dropIndex = trackList.rowAt(mouse.y);
+                                } else {
+                                    trackList.dragViewportY = mouse.y;
+                                    trackList.dropIndex = trackList.rowAt(mouse.y);
+                                }
+                            }
+                            onReleased: function(mouse) {
+                                if (trackList.dragIndex >= 0) {
+                                    trackList.dragViewportY = mouse.y;
+                                    trackList.dropIndex = trackList.rowAt(mouse.y);
+                                    const from = trackList.dragIndex;
+                                    const to = trackList.dropIndex;
+                                    trackList.cancelDrag();
+                                    if (to !== from && to >= 0 && to < trackList.count)
+                                        backend.moveTrack(from, to);
+                                } else if (!trackList.dragMoved && pressRow >= 0
+                                           && mouse.x >= 0 && mouse.x < width
+                                           && mouse.y >= 0 && mouse.y < height) {
+                                    backend.playTrack(pressRow);
+                                }
+                                pressRow = -1;
+                            }
+                            onCanceled: {
+                                trackList.cancelDrag();
+                                pressRow = -1;
+                            }
+                            onExited: {
+                                if (!pressed)
+                                    trackList.hoverIndex = -1;
+                            }
+                            onWheel: function(wheel) {
+                                const maxY = Math.max(0, trackList.contentHeight - trackList.height);
+                                const step = wheel.angleDelta.y / 120 * trackList.rowHeight;
+                                trackList.contentY = Math.max(0, Math.min(maxY, trackList.contentY - step));
+                                wheel.accepted = true;
                             }
                         }
                     }

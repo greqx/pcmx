@@ -94,6 +94,14 @@ Canvas {
             ctx.beginPath();
             ctx.arc(13, 12, 8, -0.9, 0.9);
             ctx.stroke();
+        } else if (name === "drag") {
+            for (let row = 0; row < 3; ++row) {
+                for (let col = 0; col < 2; ++col) {
+                    ctx.beginPath();
+                    ctx.arc(8 + col * 8, 6 + row * 6, 1.4, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
         } else if (name === "music") {
             polygon([10, 15.5, 10, 5, 19, 3, 19, 13.5, 17.5, 13.5, 17.5, 6.5, 11.5, 7.8, 11.5, 15.5]);
             ctx.beginPath();
