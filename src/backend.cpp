@@ -183,19 +183,44 @@ void Backend::rebuildPlaylists() {
 
 void Backend::rebuildTracks() {
     m_tracksView.clear();
+    m_trackRows.clear();
     if (m_selected < 0 || m_selected >= m_playlists.size())
         return;
     const Playlist &playlist = m_playlists.at(m_selected);
+    const QString query = m_filter.trimmed();
     m_tracksView.reserve(playlist.tracks.size());
-    for (const Track &track : playlist.tracks) {
+    m_trackRows.reserve(playlist.tracks.size());
+    for (int i = 0; i < playlist.tracks.size(); ++i) {
+        const Track &track = playlist.tracks.at(i);
+        // Поиск только выбирает строки для показа: порядок папки не меняется,
+        // поэтому следующая и предыдущая песни остаются альбомными.
+        if (!query.isEmpty() && !track.title.contains(query, Qt::CaseInsensitive)
+            && !track.artist.contains(query, Qt::CaseInsensitive)
+            && !track.path.contains(query, Qt::CaseInsensitive))
+            continue;
         QVariantMap item;
+        item.insert(QStringLiteral("index"), i);
         item.insert(QStringLiteral("title"), track.title);
         item.insert(QStringLiteral("artist"), track.artist);
         item.insert(QStringLiteral("path"), track.path);
         item.insert(QStringLiteral("duration"), track.durationMs / 1000.0);
         item.insert(QStringLiteral("repeat"), playlist.repeatTracks.contains(track.path));
         m_tracksView.append(item);
+        m_trackRows.append(i);
     }
+}
+
+int Backend::trackIndexAt(int row) const {
+    return row >= 0 && row < m_trackRows.size() ? m_trackRows.at(row) : -1;
+}
+
+void Backend::setFilter(const QString &filter) {
+    if (m_filter == filter)
+        return;
+    m_filter = filter;
+    rebuildTracks();
+    emit filterChanged();
+    emit tracksChanged();
 }
 
 void Backend::updateCanPlay() {
@@ -436,6 +461,11 @@ void Backend::selectPlaylist(int index) {
     if (index < 0 || index >= m_playlists.size() || index == m_selected)
         return;
     m_selected = index;
+    // Новый плейлист и новый поиск: старый запрос здесь только прятал бы треки.
+    if (!m_filter.isEmpty()) {
+        m_filter.clear();
+        emit filterChanged();
+    }
     saveState();
     emit selectionChanged();
     rebuildTracks();
@@ -763,6 +793,11 @@ void Backend::removePlaylist(int index) {
         --m_selected;
     else if (index == m_selected)
         m_selected = qMin(index, m_playlists.size() - 1);
+
+    if (!m_filter.isEmpty()) {
+        m_filter.clear();
+        emit filterChanged();
+    }
 
     clearNotice();
     if (removedPlaying) {

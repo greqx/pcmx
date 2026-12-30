@@ -110,6 +110,11 @@ Canvas {
             ctx.beginPath();
             ctx.arc(16, 15, 2.3, 0, Math.PI * 2);
             ctx.fill();
+        } else if (name === "search") {
+            ctx.beginPath();
+            ctx.arc(10.5, 10.5, 5.5, 0, Math.PI * 2);
+            ctx.stroke();
+            line(14.5, 14.5, 19, 19);
         }
         ctx.restore();
     }

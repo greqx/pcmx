@@ -21,9 +21,25 @@ ApplicationWindow {
     readonly property var selectedInfo: backend.selectedPlaylist >= 0 && backend.selectedPlaylist < backend.playlists.length
                                         ? backend.playlists[backend.selectedPlaylist] : null
     readonly property bool hasSelection: selectedInfo !== null
+    readonly property bool searchable: hasSelection && !selectedInfo.missing
+                                       && (selectedInfo.count > 0 || backend.filter.length > 0)
     readonly property bool isEmptyFolder: hasSelection && !selectedInfo.scanning && !selectedInfo.missing && selectedInfo.count === 0
     readonly property bool showTracks: hasSelection && !selectedInfo.scanning && !selectedInfo.missing && backend.tracks.length > 0
+    readonly property bool noMatches: hasSelection && !selectedInfo.scanning && !selectedInfo.missing
+                                      && selectedInfo.count > 0 && backend.tracks.length === 0
+                                      && backend.filter.length > 0
+    readonly property bool typing: searchInput.activeFocus
     readonly property real positionFraction: backend.duration > 0 ? backend.position / backend.duration : 0
+
+    function clearSearch() {
+        leaveSearch();
+        backend.filter = "";
+    }
+
+    function leaveSearch() {
+        if (searchInput.activeFocus)
+            searchInput.focus = false;
+    }
 
     function formatTime(seconds) {
         if (!isFinite(seconds) || seconds < 0)
@@ -36,21 +52,37 @@ ApplicationWindow {
         return hours > 0 ? hours + ":" + two(minutes) + ":" + two(rest) : minutes + ":" + two(rest);
     }
 
-    Shortcut { sequence: "?"; onActivated: help.opened ? help.close() : help.open() }
+    // Пока в поле поиска набирают текст, однобуквенные сочетания и пробел
+    // принадлежат полю: иначе запрос с буквой q закрывал бы окно.
+    Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "F5"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Escape"; enabled: help.opened; onActivated: help.close() }
-    Shortcut { sequence: "Q"; onActivated: Qt.quit() }
-    Shortcut { sequence: "Space"; enabled: !help.opened; onActivated: backend.togglePlay() }
+    Shortcut {
+        sequence: "Escape"
+        enabled: !help.opened && (win.typing || backend.filter.length > 0)
+        onActivated: win.clearSearch()
+    }
+    Shortcut { sequence: "/"; enabled: !help.opened && !win.typing && win.searchable; onActivated: searchInput.forceActiveFocus() }
+    Shortcut {
+        sequence: "Ctrl+F"
+        enabled: !help.opened && win.searchable
+        onActivated: {
+            searchInput.forceActiveFocus();
+            searchInput.selectAll();
+        }
+    }
+    Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
+    Shortcut { sequence: "Space"; enabled: !help.opened && !win.typing; onActivated: backend.togglePlay() }
     Shortcut { sequence: "Ctrl+O"; enabled: !help.opened; onActivated: backend.chooseFolder() }
-    Shortcut { sequence: "L"; enabled: !help.opened; onActivated: if (backend.selectedPlaylist >= 0) backend.toggleRepeat(backend.selectedPlaylist) }
-    Shortcut { sequence: "D"; enabled: !help.opened; onActivated: backend.toggleDiscord() }
-    Shortcut { sequence: "Left"; enabled: !help.opened; onActivated: backend.seekRelative(-5) }
-    Shortcut { sequence: "Right"; enabled: !help.opened; onActivated: backend.seekRelative(5) }
-    Shortcut { sequence: "Up"; enabled: !help.opened; onActivated: backend.adjustVolume(5) }
-    Shortcut { sequence: "Down"; enabled: !help.opened; onActivated: backend.adjustVolume(-5) }
+    Shortcut { sequence: "L"; enabled: !help.opened && !win.typing; onActivated: if (backend.selectedPlaylist >= 0) backend.toggleRepeat(backend.selectedPlaylist) }
+    Shortcut { sequence: "D"; enabled: !help.opened && !win.typing; onActivated: backend.toggleDiscord() }
+    Shortcut { sequence: "Left"; enabled: !help.opened && !win.typing; onActivated: backend.seekRelative(-5) }
+    Shortcut { sequence: "Right"; enabled: !help.opened && !win.typing; onActivated: backend.seekRelative(5) }
+    Shortcut { sequence: "Up"; enabled: !help.opened && !win.typing; onActivated: backend.adjustVolume(5) }
+    Shortcut { sequence: "Down"; enabled: !help.opened && !win.typing; onActivated: backend.adjustVolume(-5) }
     Shortcut { sequence: "Ctrl+Up"; enabled: !help.opened; onActivated: backend.stepPlaylist(-1) }
     Shortcut { sequence: "Ctrl+Down"; enabled: !help.opened; onActivated: backend.stepPlaylist(1) }
-    Shortcut { sequence: "Return"; enabled: !help.opened; onActivated: backend.playSelected() }
+    Shortcut { sequence: "Return"; enabled: !help.opened && !win.typing; onActivated: backend.playSelected() }
     Shortcut { sequence: "Ctrl+R"; enabled: !help.opened; onActivated: backend.rescan() }
 
     Item {
@@ -173,7 +205,10 @@ ApplicationWindow {
 
                                 MouseArea {
                                     anchors.fill: parent
-                                    onClicked: backend.selectPlaylist(playlistRow.index)
+                                    onClicked: {
+                                        win.leaveSearch();
+                                        backend.selectPlaylist(playlistRow.index);
+                                    }
                                     onDoubleClicked: backend.playPlaylist(playlistRow.index)
                                 }
 
@@ -349,37 +384,119 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: visible ? 104 : 0
 
-                        ColumnLayout {
+                        // Фильтр очищается из Backend при смене папки, поэтому
+                        // поле берёт текст оттуда, а не хранит свою копию.
+                        Connections {
+                            target: backend
+                            function onFilterChanged() {
+                                if (searchInput.text !== backend.filter)
+                                    searchInput.text = backend.filter;
+                            }
+                        }
+
+                        RowLayout {
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
                             anchors.leftMargin: 28
                             anchors.rightMargin: 24
                             anchors.bottomMargin: 10
-                            spacing: 2
+                            spacing: 16
 
-                            Text {
-                                objectName: "folderTitle"
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                text: win.hasSelection ? win.selectedInfo.name : ""
-                                color: theme.foreground
-                                font.pixelSize: 26
-                                font.bold: true
-                                elide: Text.ElideRight
+                                spacing: 2
+
+                                Text {
+                                    objectName: "folderTitle"
+                                    Layout.fillWidth: true
+                                    text: win.hasSelection ? win.selectedInfo.name : ""
+                                    color: theme.foreground
+                                    font.pixelSize: 26
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: win.hasSelection ? win.selectedInfo.path : ""
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    elide: Text.ElideMiddle
+                                }
+                                Text {
+                                    visible: win.hasSelection && !win.selectedInfo.scanning && !win.selectedInfo.missing
+                                    text: win.hasSelection ? qsTr("%Ln tracks", "", win.selectedInfo.count) : ""
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    font.letterSpacing: 0.5
+                                }
                             }
-                            Text {
-                                Layout.fillWidth: true
-                                text: win.hasSelection ? win.selectedInfo.path : ""
-                                color: theme.colors.muted
-                                font.pixelSize: 11
-                                elide: Text.ElideMiddle
-                            }
-                            Text {
-                                visible: win.hasSelection && !win.selectedInfo.scanning && !win.selectedInfo.missing
-                                text: win.hasSelection ? qsTr("%Ln tracks", "", win.selectedInfo.count) : ""
-                                color: theme.colors.muted
-                                font.pixelSize: 11
-                                font.letterSpacing: 0.5
+
+                            Rectangle {
+                                id: searchBox
+                                Layout.preferredWidth: 220
+                                Layout.preferredHeight: 34
+                                Layout.alignment: Qt.AlignVCenter
+                                enabled: win.searchable
+                                opacity: enabled ? 1 : 0.4
+                                color: "transparent"
+                                border.width: 1
+                                border.color: searchInput.activeFocus ? theme.accent : win.lineColor
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 3
+                                    spacing: 8
+
+                                    Icon {
+                                        name: "search"
+                                        size: 13
+                                        color: searchInput.activeFocus ? theme.accent : theme.colors.muted
+                                    }
+
+                                    TextInput {
+                                        id: searchInput
+                                        objectName: "searchField"
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        color: theme.foreground
+                                        selectionColor: theme.accent
+                                        selectedTextColor: theme.background
+                                        font.pixelSize: 12
+                                        verticalAlignment: TextInput.AlignVCenter
+                                        clip: true
+                                        selectByMouse: true
+                                        onTextChanged: if (backend.filter !== text) backend.filter = text
+                                        onAccepted: {
+                                            if (backend.tracks.length > 0) {
+                                                backend.playTrack(backend.trackIndexAt(0));
+                                                win.leaveSearch();
+                                            }
+                                        }
+
+                                        Text {
+                                            anchors.fill: parent
+                                            verticalAlignment: Text.AlignVCenter
+                                            visible: searchInput.text.length === 0
+                                            text: qsTr("Search tracks")
+                                            color: theme.colors.muted
+                                            font.pixelSize: 12
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    SquareButton {
+                                        visible: searchInput.text.length > 0
+                                        buttonSize: 26
+                                        iconSize: 10
+                                        icon: "close"
+                                        iconColor: theme.colors.muted
+                                        hoverColor: win.hoverFill
+                                        tooltip: qsTr("Clear search")
+                                        onClicked: win.clearSearch()
+                                    }
+                                }
                             }
                         }
                     }
@@ -605,6 +722,55 @@ ApplicationWindow {
                             }
                         }
 
+                        // Фильтр ничего не нашёл.
+                        ColumnLayout {
+                            visible: win.noMatches
+                            anchors.centerIn: parent
+                            width: Math.min(parent.width - 64, 380)
+                            spacing: 0
+
+                            Icon {
+                                Layout.alignment: Qt.AlignHCenter
+                                name: "search"
+                                size: 38
+                                color: theme.colors.muted
+                            }
+                            Item { Layout.preferredHeight: 16 }
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: qsTr("Nothing matches your search")
+                                color: theme.foreground
+                                font.pixelSize: 18
+                                font.bold: true
+                            }
+                            Item { Layout.preferredHeight: 20 }
+                            Rectangle {
+                                objectName: "clearSearchButton"
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.preferredWidth: 136
+                                Layout.preferredHeight: 36
+                                color: clearSearchMouse.containsMouse ? theme.accent : "transparent"
+                                border.width: 1
+                                border.color: theme.accent
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: qsTr("Clear search")
+                                    color: clearSearchMouse.containsMouse ? theme.accentForeground : theme.accent
+                                    font.pixelSize: 12
+                                    font.bold: true
+                                }
+                                MouseArea {
+                                    id: clearSearchMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: win.clearSearch()
+                                }
+                            }
+                        }
+
                         // Треки выбранной папки. Перетаскивание обрабатывает
                         // прозрачная область поверх списка: так строка не
                         // теряет захват, когда список прокручивается.
@@ -685,7 +851,7 @@ ApplicationWindow {
 
                                 readonly property bool active: backend.hasTrack
                                                                   && backend.playbackPlaylist === backend.selectedPlaylist
-                                                                  && trackRow.index === backend.currentTrack
+                                                                  && trackRow.modelData.index === backend.currentTrack
                                 readonly property bool hovered: win.showTracks && !trackList.dragging
                                                                 && trackRow.index === trackList.hoverIndex
                                 readonly property bool repeatHovered: win.showTracks && !trackList.dragging
@@ -799,7 +965,7 @@ ApplicationWindow {
                                         name: "drag"
                                         size: trackList.dragSize
                                         color: theme.colors.muted
-                                        opacity: 0.6
+                                        opacity: backend.filter.length > 0 ? 0.2 : 0.6
                                     }
                                 }
                             }
@@ -893,10 +1059,11 @@ ApplicationWindow {
 
                             cursorShape: trackList.dragging ? Qt.ClosedHandCursor
                                        : trackList.hoverRepeatIndex >= 0 ? Qt.PointingHandCursor
-                                       : trackList.hoverIndex >= 0 ? Qt.OpenHandCursor
+                                       : trackList.hoverIndex >= 0 && backend.filter.length === 0 ? Qt.OpenHandCursor
                                        : Qt.ArrowCursor
 
                             onPressed: function(mouse) {
+                                win.leaveSearch();
                                 pressY = mouse.y;
                                 pressRow = trackList.rowAt(mouse.y);
                                 pressRepeat = pressRow >= 0 && trackList.isRepeatColumn(mouse.x);
@@ -911,7 +1078,10 @@ ApplicationWindow {
                                     return;
                                 }
                                 if (trackList.dragIndex < 0) {
-                                    if (pressRepeat || Math.abs(mouse.y - pressY) < 6 || pressRow < 0)
+                                    // Пока список отфильтрован, порядок строк не
+                                    // совпадает с порядком папки, и переставлять нечего.
+                                    if (pressRepeat || Math.abs(mouse.y - pressY) < 6 || pressRow < 0
+                                        || backend.filter.length > 0)
                                         return;
                                     trackList.dragMoved = true;
                                     trackList.dragIndex = pressRow;
@@ -933,11 +1103,11 @@ ApplicationWindow {
                                         backend.moveTrack(from, to);
                                 } else if (!trackList.dragMoved && pressRepeat && pressRow >= 0
                                            && trackList.isRepeatColumn(mouse.x)) {
-                                    backend.toggleTrackRepeat(pressRow);
+                                    backend.toggleTrackRepeat(backend.trackIndexAt(pressRow));
                                 } else if (!trackList.dragMoved && pressRow >= 0
                                            && mouse.x >= 0 && mouse.x < width
                                            && mouse.y >= 0 && mouse.y < height) {
-                                    backend.playTrack(pressRow);
+                                    backend.playTrack(backend.trackIndexAt(pressRow));
                                 }
                                 pressRow = -1;
                                 pressRepeat = false;
@@ -990,7 +1160,10 @@ ApplicationWindow {
                                     enabled: backend.hasTrack
                                     hoverColor: win.hoverFill
                                     tooltip: qsTr("Previous track")
-                                    onClicked: backend.previous()
+                                    onClicked: {
+                                        win.leaveSearch();
+                                        backend.previous();
+                                    }
                                 }
                                 SquareButton {
                                     objectName: "playButton"
@@ -1000,7 +1173,10 @@ ApplicationWindow {
                                     iconSize: 18
                                     enabled: backend.canPlay
                                     tooltip: backend.playing ? qsTr("Pause") : qsTr("Play")
-                                    onClicked: backend.togglePlay()
+                                    onClicked: {
+                                        win.leaveSearch();
+                                        backend.togglePlay();
+                                    }
                                 }
                                 SquareButton {
                                     objectName: "nextButton"
@@ -1008,7 +1184,10 @@ ApplicationWindow {
                                     enabled: backend.hasTrack
                                     hoverColor: win.hoverFill
                                     tooltip: qsTr("Next track")
-                                    onClicked: backend.next()
+                                    onClicked: {
+                                        win.leaveSearch();
+                                        backend.next();
+                                    }
                                 }
                             }
 
@@ -1145,6 +1324,7 @@ ApplicationWindow {
             Repeater {
                 model: [
                     { keys: "Space", action: qsTr("Play or pause") },
+                    { keys: "/", action: qsTr("Search tracks") },
                     { keys: "← / →", action: qsTr("Seek 5 seconds") },
                     { keys: "↑ / ↓", action: qsTr("Volume up or down") },
                     { keys: "Ctrl+↑ / Ctrl+↓", action: qsTr("Previous or next folder") },

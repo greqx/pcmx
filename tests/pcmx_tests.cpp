@@ -699,6 +699,49 @@ private slots:
         QCOMPARE(titles, QStringList({"2", "4", "1", "5"}));
     }
 
+    void searchFiltersTracksButKeepsAlbumOrder() {
+        QTemporaryDir state, music;
+        QDir root(music.path());
+        const Library album = makeLibrary(root, "Album", {"1 one.mp3", "2 two.mp3", "10 ten.mp3"});
+        const Library singles = makeLibrary(root, "Singles", {"solo.mp3"});
+        FakeAudioPlayer player;
+        Backend backend(&player, nullptr, false, state.path() + "/state.json");
+        backend.addFolder(QUrl::fromLocalFile(album.path));
+        backend.addFolder(QUrl::fromLocalFile(singles.path));
+        QCOMPARE(backend.selectedPlaylist(), 0);
+
+        // Совпадение по названию без учёта регистра; строка помнит настоящий
+        // индекс в папке, а не свою позицию в отфильтрованном списке.
+        backend.setFilter("TWO");
+        QCOMPARE(backend.tracks().size(), 1);
+        QCOMPARE(backend.tracks().first().toMap().value("title").toString(), QString("2 two"));
+        QCOMPARE(backend.tracks().first().toMap().value("index").toInt(), 1);
+        QCOMPARE(backend.trackIndexAt(0), 1);
+        QCOMPARE(backend.trackIndexAt(1), -1);
+
+        // Поиск идёт и по пути файла.
+        backend.setFilter("album/10");
+        QCOMPARE(backend.tracks().size(), 1);
+        QCOMPARE(backend.trackIndexAt(0), 2);
+
+        // Запуск из фильтра играет выбранный трек, а следующий берётся по
+        // порядку папки, а не по списку совпадений.
+        backend.setFilter("two");
+        backend.playTrack(backend.trackIndexAt(0));
+        QVERIFY(player.loads.last().endsWith("/Album/2 two.mp3"));
+        backend.next();
+        QVERIFY(player.loads.last().endsWith("/Album/10 ten.mp3"));
+
+        // Пустой результат не мешает выбрать другую папку: фильтр сбрасывается.
+        backend.setFilter("no such track");
+        QVERIFY(backend.tracks().isEmpty());
+        QCOMPARE(backend.trackIndexAt(0), -1);
+        backend.selectPlaylist(1);
+        QVERIFY(backend.filter().isEmpty());
+        QCOMPARE(backend.tracks().size(), 1);
+        QCOMPARE(backend.tracks().first().toMap().value("title").toString(), QString("solo"));
+    }
+
     void pickerOpensAndItsErrorsAreShown() {
         QTemporaryDir state, music;
         QDir root(music.path());
@@ -1555,6 +1598,96 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowFiltersTracks() {
+        QTemporaryDir dir, music;
+        QDir root(music.path());
+        const Library album = makeLibrary(root, "Album", {"1 one.mp3", "2 two.mp3"});
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakeAudioPlayer player;
+        Backend backend(&player, nullptr, false, dir.path() + "/state.json");
+        backend.addFolder(QUrl::fromLocalFile(album.path));
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1080, 700);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *searchField = item(window->contentItem(), "searchField");
+        QVERIFY(searchField);
+        auto *trackList = item(window->contentItem(), "trackList");
+        QVERIFY(trackList);
+        QCOMPARE(trackList->property("count").toInt(), 2);
+
+        // Слэш ставит фокус в поиск, дальше буквы принадлежат полю.
+        QTest::keyClick(window, '/');
+        QTRY_VERIFY(searchField->property("activeFocus").toBool());
+        for (const char letter : QByteArray("two"))
+            QTest::keyClick(window, letter);
+        QTRY_COMPARE(backend.filter(), QString("two"));
+        QTRY_COMPARE(trackList->property("count").toInt(), 1);
+
+        // D в поле не включает Discord, а дописывается к запросу.
+        QTest::keyClick(window, 'd');
+        QVERIFY(!backend.discordEnabled());
+        QCOMPARE(searchField->property("text").toString(), QString("twod"));
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QCOMPARE(searchField->property("text").toString(), QString("two"));
+
+        // Enter играет первое совпадение и выходит из поля; Esc очищает фильтр.
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(backend.playing());
+        QVERIFY(player.loads.last().endsWith("/Album/2 two.mp3"));
+        QVERIFY(!searchField->property("activeFocus").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(backend.filter(), QString());
+        QTRY_COMPARE(trackList->property("count").toInt(), 2);
+
+        // Пустой результат показывает заглушку со своей кнопкой очистки.
+        QTest::keyClick(window, '/');
+        QTRY_VERIFY(searchField->property("activeFocus").toBool());
+        for (const char letter : QByteArray("zzz"))
+            QTest::keyClick(window, letter);
+        QTRY_COMPARE(trackList->property("count").toInt(), 0);
+        auto *clearSearch = item(window->contentItem(), "clearSearchButton");
+        QVERIFY(clearSearch);
+        QVERIFY(clearSearch->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(trackList->property("count").toInt(), 2);
+
+        // Смена папки очищает и фильтр, и текст в поле.
+        QTest::keyClick(window, '/');
+        QTRY_VERIFY(searchField->property("activeFocus").toBool());
+        for (const char letter : QByteArray("one"))
+            QTest::keyClick(window, letter);
+        QTRY_COMPARE(backend.filter(), QString("one"));
+        const Library singles = makeLibrary(root, "Singles", {"solo.mp3"});
+        backend.addFolder(QUrl::fromLocalFile(singles.path));
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QTRY_COMPARE(backend.selectedPlaylist(), 1);
+        QTRY_COMPARE(backend.filter(), QString());
+        QTRY_COMPARE(searchField->property("text").toString(), QString());
+        QTRY_COMPARE(trackList->property("count").toInt(), 1);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

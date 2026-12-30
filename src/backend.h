@@ -19,6 +19,7 @@ class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList playlists READ playlists NOTIFY playlistsChanged)
     Q_PROPERTY(QVariantList tracks READ tracks NOTIFY tracksChanged)
+    Q_PROPERTY(QString filter READ filter WRITE setFilter NOTIFY filterChanged)
     Q_PROPERTY(int selectedPlaylist READ selectedPlaylist NOTIFY selectionChanged)
     Q_PROPERTY(int playbackPlaylist READ playbackPlaylist NOTIFY playbackChanged)
     Q_PROPERTY(int currentTrack READ currentTrack NOTIFY playbackChanged)
@@ -45,6 +46,7 @@ public:
 
     QVariantList playlists() const { return m_playlistsView; }
     QVariantList tracks() const { return m_tracksView; }
+    QString filter() const { return m_filter; }
     int selectedPlaylist() const { return m_selected; }
     int playbackPlaylist() const;
     int currentTrack() const { return m_currentTrack; }
@@ -67,10 +69,12 @@ public:
     Q_INVOKABLE void chooseFolder();
     Q_INVOKABLE void addFolder(const QUrl &folder);
     Q_INVOKABLE void selectPlaylist(int index);
+    Q_INVOKABLE void setFilter(const QString &filter);
     Q_INVOKABLE void stepPlaylist(int delta);
     Q_INVOKABLE void playPlaylist(int index);
     Q_INVOKABLE void playSelected();
     Q_INVOKABLE void playTrack(int index);
+    Q_INVOKABLE int trackIndexAt(int row) const;
     Q_INVOKABLE void moveTrack(int from, int to);
     Q_INVOKABLE void toggleTrackRepeat(int index);
     Q_INVOKABLE void togglePlay();
@@ -95,6 +99,7 @@ public:
 signals:
     void playlistsChanged();
     void tracksChanged();
+    void filterChanged();
     void selectionChanged();
     void playbackChanged();
     void positionChanged();
@@ -166,6 +171,10 @@ private:
     QVector<Playlist> m_playlists;
     QVariantList m_playlistsView;
     QVariantList m_tracksView;
+    // Индекс строки списка треков в реальном порядке папки: при активном
+    // фильтре видимые строки идут выборочно.
+    QVector<int> m_trackRows;
+    QString m_filter;
 
     AudioPlayer *m_player = nullptr;
     FilePicker *m_picker = nullptr;
