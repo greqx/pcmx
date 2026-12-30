@@ -1274,6 +1274,47 @@ ApplicationWindow {
         }
     }
 
+    // Папку из файлового менеджера можно перетащить прямо в окно.
+    Rectangle {
+        anchors.fill: parent
+        visible: folderDrop.containsDrag
+        z: 20
+        color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.08)
+        border.width: 2
+        border.color: theme.accent
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: dropLabel.implicitWidth + 40
+            height: 48
+            color: theme.background
+            border.width: 1
+            border.color: theme.accent
+
+            Text {
+                id: dropLabel
+                anchors.centerIn: parent
+                text: qsTr("Drop a folder to add it")
+                color: theme.foreground
+                font.pixelSize: 13
+                font.bold: true
+            }
+        }
+    }
+
+    DropArea {
+        id: folderDrop
+        objectName: "folderDrop"
+        anchors.fill: parent
+        z: 21
+        onDropped: function(drop) {
+            const urls = drop.urls;
+            for (let i = 0; i < urls.length; ++i)
+                backend.addFolder(urls[i]);
+            drop.accept(Qt.CopyAction);
+        }
+    }
+
     Popup {
         id: help
         objectName: "help"

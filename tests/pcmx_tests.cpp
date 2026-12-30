@@ -6,6 +6,8 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusVariant>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -14,6 +16,7 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QMimeData>
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -1738,6 +1741,54 @@ private slots:
         QTRY_COMPARE(backend.filter(), QString());
         QTRY_COMPARE(searchField->property("text").toString(), QString());
         QTRY_COMPARE(trackList->property("count").toInt(), 1);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowAddsDroppedFolder() {
+        QTemporaryDir dir, music;
+        QDir root(music.path());
+        const Library first = makeLibrary(root, "First", {"a.mp3"});
+        const Library second = makeLibrary(root, "Second", {"b.mp3"});
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakeAudioPlayer player;
+        Backend backend(&player, nullptr, false, dir.path() + "/state.json");
+        backend.addFolder(QUrl::fromLocalFile(first.path));
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1080, 700);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QCOMPARE(backend.playlists().size(), 1);
+
+        // Папка из файлового менеджера, брошенная в окно, становится плейлистом.
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(second.path)});
+        const QPoint pos(540, 350);
+        QDragEnterEvent enter(pos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &enter);
+        QDropEvent drop(QPointF(pos), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &drop);
+        QTRY_COMPARE(backend.playlists().size(), 2);
+        QCOMPARE(backend.playlists().at(1).toMap().value("name").toString(), QString("Second"));
+        QVERIFY(backend.notice().isEmpty());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

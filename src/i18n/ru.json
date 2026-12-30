@@ -15,6 +15,7 @@
   "Discord Rich Presence disabled.": "Discord Rich Presence выключен.",
   "Discord Rich Presence enabled.": "Discord Rich Presence включён.",
   "Dismiss message": "Скрыть сообщение",
+  "Drop a folder to add it": "Перетащи папку, чтобы добавить её",
   "Files are looked for in subfolders too: MP3, FLAC, OGG, Opus, M4A, AAC, WAV.": "Файлы ищутся и во вложенных папках: MP3, FLAC, OGG, Opus, M4A, AAC, WAV.",
   "Folder not found": "Папка не найдена",
   "Folder not found: %1": "Папка не найдена: %1",
