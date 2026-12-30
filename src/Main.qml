@@ -1107,7 +1107,7 @@ ApplicationWindow {
                                 } else if (!trackList.dragMoved && pressRow >= 0
                                            && mouse.x >= 0 && mouse.x < width
                                            && mouse.y >= 0 && mouse.y < height) {
-                                    backend.playTrack(backend.trackIndexAt(pressRow));
+                                    backend.activateTrack(backend.trackIndexAt(pressRow));
                                 }
                                 pressRow = -1;
                                 pressRepeat = false;

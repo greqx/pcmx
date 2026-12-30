@@ -74,6 +74,7 @@ public:
     Q_INVOKABLE void playPlaylist(int index);
     Q_INVOKABLE void playSelected();
     Q_INVOKABLE void playTrack(int index);
+    Q_INVOKABLE void activateTrack(int index);
     Q_INVOKABLE int trackIndexAt(int row) const;
     Q_INVOKABLE void moveTrack(int from, int to);
     Q_INVOKABLE void toggleTrackRepeat(int index);

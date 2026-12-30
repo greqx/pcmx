@@ -639,6 +639,19 @@ void Backend::playTrack(int index) {
     startTrack(playlist.id, index);
 }
 
+void Backend::activateTrack(int index) {
+    if (m_selected < 0 || m_selected >= m_playlists.size())
+        return;
+    const Playlist &playlist = m_playlists.at(m_selected);
+    // Клик по строке, которая уже играет или стоит на паузе, ставит паузу или
+    // продолжает её, а не начинает трек с начала.
+    if (playlist.id == m_playbackId && index == m_currentTrack && (m_state == Playing || m_state == Paused)) {
+        togglePlay();
+        return;
+    }
+    playTrack(index);
+}
+
 void Backend::moveTrack(int from, int to) {
     if (m_selected < 0 || m_selected >= m_playlists.size())
         return;

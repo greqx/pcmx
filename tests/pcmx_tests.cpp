@@ -949,6 +949,43 @@ private slots:
         QCOMPARE(backend.volume(), 0);
     }
 
+    void clickingCurrentTrackTogglesPause() {
+        QTemporaryDir state, music;
+        QDir root(music.path());
+        const Library album = makeLibrary(root, "Album", {"1.mp3", "2.mp3"});
+        FakeAudioPlayer player;
+        Backend backend(&player, nullptr, false, state.path() + "/state.json");
+        backend.addFolder(QUrl::fromLocalFile(album.path));
+
+        backend.playSelected();
+        QVERIFY(backend.playing());
+        QCOMPARE(player.loads.size(), 1);
+
+        // Клик по играющей строке ставит паузу и продолжает с места, не перезагружая трек.
+        backend.activateTrack(0);
+        QVERIFY(backend.paused());
+        QCOMPARE(player.loads.size(), 1);
+        backend.activateTrack(0);
+        QVERIFY(backend.playing());
+        QCOMPARE(player.loads.size(), 1);
+
+        // Другая строка запускает свой трек как обычно.
+        backend.activateTrack(1);
+        QVERIFY(backend.playing());
+        QCOMPARE(backend.currentTrack(), 1);
+        QVERIFY(player.loads.last().endsWith("/Album/2.mp3"));
+
+        // После конца папки строка остаётся текущей, но клик запускает её заново.
+        player.finish();
+        QVERIFY(!backend.playing());
+        QVERIFY(backend.hasTrack());
+        const int loadsBefore = player.loads.size();
+        backend.activateTrack(1);
+        QVERIFY(backend.playing());
+        QCOMPARE(player.loads.size(), loadsBefore + 1);
+        QVERIFY(player.loads.last().endsWith("/Album/2.mp3"));
+    }
+
     void mprisExposesAndControlsPlayback() {
         QTemporaryDir state, music;
         QDir root(music.path());
@@ -1659,6 +1696,19 @@ private slots:
         QVERIFY(backend.playing());
         QVERIFY(player.loads.last().endsWith("/Album/2 two.mp3"));
         QVERIFY(!searchField->property("activeFocus").toBool());
+
+        // Клик по играющей строке ставит паузу, а не перезапускает трек.
+        auto *trackInput = item(window->contentItem(), "trackInput");
+        QVERIFY(trackInput);
+        const QPoint rowPoint = trackInput->mapToScene(QPointF(100, 28)).toPoint();
+        const int loadsAfterReturn = player.loads.size();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, rowPoint, 10);
+        QTRY_VERIFY(backend.paused());
+        QCOMPARE(player.loads.size(), loadsAfterReturn);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, rowPoint, 10);
+        QTRY_VERIFY(backend.playing());
+        QCOMPARE(player.loads.size(), loadsAfterReturn);
+
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_COMPARE(backend.filter(), QString());
         QTRY_COMPARE(trackList->property("count").toInt(), 2);
